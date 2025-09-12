@@ -6,5 +6,5 @@ services:
       dockerfile: Dockerfile
     image: assistant-app:local
     ports:
-      - "${PORT:-3000}:80"   # host → container
+      - "${PORT:-3000}:80"
     restart: unless-stopped
