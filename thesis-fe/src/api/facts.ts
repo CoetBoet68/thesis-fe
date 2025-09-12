@@ -45,7 +45,7 @@ export async function fetchRandomFact(): Promise<Fact> {
       f.fact = f.fact.replace(/\s+/g, ' ').trim();
       return f;
     } catch {
-        console.log("Provider Not Functional")
+      console.log('Provider Not Functional');
     }
   }
 

@@ -6,7 +6,15 @@ import { fetchRandomFact } from '../api/facts';
 type Msg = { id: string; role: 'user' | 'assistant'; text: string; ts: number };
 
 export default function Chat() {
-  const [messages, setMessages] = useState<Msg[]>([]);
+  const [messages, setMessages] = useState<Msg[]>(() => [
+    {
+      id: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2),
+      role: 'assistant',
+      text: "Welcome, I'm stupid AF right now, I'll just reply in useless facts",
+      ts: Date.now(),
+    },
+  ]);
+
   const [input, setInput] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
 
