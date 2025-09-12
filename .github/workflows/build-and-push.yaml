@@ -30,7 +30,8 @@ jobs:
       - name: Build & push
         uses: docker/build-push-action@v5
         with:
-          context: .
+          context: ./thesis-fe
+          file: ./thesis-fe/Dockerfile 
           push: true
           tags: |
             ghcr.io/${{ steps.vars.outputs.owner_lc }}/assistant-app:main
