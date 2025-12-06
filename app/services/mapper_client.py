@@ -24,7 +24,7 @@ class MapperClient:
         ref_date: Optional[datetime] = None,
         max_new_tokens: int = 256,
     ) -> MapperResult:
-        url = f"{self.base_url}"
+        url = f"{self.base_url}/infer"
         ref_date = ref_date or datetime.now(timezone.utc)
         ref_date_iso = ref_date.isoformat().replace("+00:00", "Z")
 
