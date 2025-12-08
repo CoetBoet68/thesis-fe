@@ -1,6 +1,13 @@
-# Re-export clients for convenience
+from .api_client import ApiClient
 from .bert_client import BertClient
 from .mapper_client import MapperClient
-from .api_client import ApiClient
+from .llm_client import LlmClient
+from .history_client import HistoryClient
 
-__all__ = ["BertClient", "MapperClient", "ApiClient"]
+__all__ = [
+    "ApiClient",
+    "BertClient",
+    "MapperClient",
+    "LlmClient",
+    "HistoryClient",
+]

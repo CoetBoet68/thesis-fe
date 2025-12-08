@@ -17,6 +17,12 @@ class MapperClient:
         self.api_token = settings.mapper_api_token
         self.auth_header = settings.mapper_auth_header
 
+    def _headers(self) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        if self.api_token:
+            headers[self.auth_header] = self.api_token
+        return headers
+
     def infer_mapping(
         self,
         intent: str,
@@ -35,12 +41,10 @@ class MapperClient:
             "max_new_tokens": max_new_tokens,
         }
 
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_token:
-            headers[self.auth_header] = self.api_token
-
         start = time.perf_counter()
-        resp = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+        resp = requests.post(
+            url, json=payload, headers=self._headers(), timeout=self.timeout
+        )
         latency = time.perf_counter() - start
 
         resp.raise_for_status()
@@ -55,3 +59,35 @@ class MapperClient:
             latency_seconds=latency,
             raw=data,
         )
+
+    def add_training_example(
+        self,
+        ref_date: datetime | str,
+        intent: str,
+        prompt: str,
+        target: Dict[str, Any],
+        source: str = "chat",
+        created_at: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/training-examples"
+
+        if isinstance(ref_date, datetime):
+            ref_date_payload: Any = ref_date.isoformat().replace("+00:00", "Z")
+        else:
+            ref_date_payload = ref_date
+
+        payload: Dict[str, Any] = {
+            "ref_date": ref_date_payload,
+            "intent": intent,
+            "prompt": prompt,
+            "target": target,
+            "source": source,
+        }
+        if created_at is not None:
+            payload["created_at"] = created_at.isoformat().replace("+00:00", "Z")
+
+        resp = requests.post(
+            url, json=payload, headers=self._headers(), timeout=self.timeout
+        )
+        resp.raise_for_status()
+        return resp.json()
