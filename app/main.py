@@ -10,6 +10,11 @@ import streamlit as st
 from models import PhaseDebug
 from services import ApiClient, BertClient, MapperClient, LlmClient, HistoryClient
 
+st.set_page_config(
+    page_title="IT Assistant",
+    page_icon="./app_logo.png",
+    layout="wide"
+)
 
 if "messages" not in st.session_state:
     st.session_state["messages"]: List[Dict[str, Any]] = []
