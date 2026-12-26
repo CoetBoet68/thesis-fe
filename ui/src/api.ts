@@ -26,7 +26,7 @@ export type Message = {
 
 export type PhaseName = 'bert' | 'mapper' | 'api' | 'llm'
 export type Phase = { phase: PhaseName; request: Data; response: Data; ms: number }
-export type Confirmation = { token: string; endpoint: string; body: Data }
+export type Confirmation = { token: string; endpoint: string; body: Data; destination?: string }
 export type AskEvent =
   | { type: 'status'; phase: PhaseName }
   | ({ type: 'phase' } & Phase)
@@ -123,6 +123,7 @@ function isEvent(value: unknown): value is AskEvent {
         !!value.token &&
         typeof value.endpoint === 'string' &&
         !!value.endpoint &&
+        (value.destination === undefined || typeof value.destination === 'string') &&
         object(value.body)
       )
     default:
@@ -174,7 +175,21 @@ export async function* parseNDJSON(body: ReadableStream<Uint8Array>): AsyncGener
   }
 }
 
-async function request(path: string, method: string, data?: Data, signal?: AbortSignal) {
+export type RequestScope = { userId: string; revision?: string }
+export function scopedHeaders(scope?: RequestScope): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (scope) headers['X-Workspace-User'] = scope.userId
+  if (scope?.revision) headers['X-Connections-Revision'] = scope.revision
+  return headers
+}
+
+export async function request(
+  path: string,
+  method: string,
+  data?: Data,
+  signal?: AbortSignal,
+  scope?: RequestScope,
+) {
   let response: Response
   try {
     response = await fetch('/api' + path, {
@@ -183,13 +198,19 @@ async function request(path: string, method: string, data?: Data, signal?: Abort
       mode: 'same-origin',
       redirect: 'error',
       cache: 'no-store',
-      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+      headers: {
+        ...scopedHeaders(scope),
+        ...(data !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
       body: data === undefined ? undefined : JSON.stringify(data),
     })
   } catch {
     throw new Error('Could not reach the workspace. Check your connection.')
   }
+  if (signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
   if (response.status === 401) window.dispatchEvent(new Event('workspace:unauthorized'))
+  if (response.status === 409 && scope?.revision)
+    window.dispatchEvent(new Event('workspace:connections-conflict'))
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null)
     if (object(error) && typeof error.detail === 'string' && error.detail.trim()) {
@@ -206,42 +227,48 @@ async function json<T>(
   method = 'GET',
   body?: Data,
   signal?: AbortSignal,
+  scope?: RequestScope,
 ): Promise<T> {
-  const response = await request(path, method, body, signal)
+  const response = await request(path, method, body, signal, scope)
   const value: unknown = await response.json().catch(() => null)
   if (!valid(value)) throw new Error('The workspace returned an unexpected response.')
   return value
 }
 
-export const getChats = (signal: AbortSignal) =>
-  json('/chats', (v): v is Chat[] => Array.isArray(v) && v.every(isChat), 'GET', undefined, signal)
-export const getMessages = (id: number, signal: AbortSignal) =>
+export const getChats = (signal: AbortSignal, scope?: RequestScope) =>
+  json('/chats', (v): v is Chat[] => Array.isArray(v) && v.every(isChat), 'GET', undefined, signal, scope)
+export const getMessages = (id: number, signal: AbortSignal, scope?: RequestScope) =>
   json(
     '/chats/' + id + '/messages',
     (v): v is Message[] => Array.isArray(v) && v.every(isMessage),
     'GET',
     undefined,
     signal,
+    scope,
   )
-export const getOverview = (signal: AbortSignal) => json('/overview', isOverview, 'GET', undefined, signal)
-export const createChat = (name: string, signal: AbortSignal) =>
-  json('/chats', isChat, 'POST', { name }, signal)
-export const renameChat = (id: number, name: string, signal: AbortSignal) =>
-  json('/chats/' + id, isChat, 'PATCH', { name }, signal)
-export const deleteChat = async (id: number, signal: AbortSignal) => {
-  await request('/chats/' + id, 'DELETE', undefined, signal)
+export const getOverview = (signal: AbortSignal, scope?: RequestScope) =>
+  json('/overview', isOverview, 'GET', undefined, signal, scope)
+export const createChat = (name: string, signal: AbortSignal, scope?: RequestScope) =>
+  json('/chats', isChat, 'POST', { name }, signal, scope)
+export const renameChat = (id: number, name: string, signal: AbortSignal, scope?: RequestScope) =>
+  json('/chats/' + id, isChat, 'PATCH', { name }, signal, scope)
+export const deleteChat = async (id: number, signal: AbortSignal, scope?: RequestScope) => {
+  await request('/chats/' + id, 'DELETE', undefined, signal, scope)
 }
 
 export async function* streamChat(
   id: number,
   input: { prompt: string; shortcut?: keyof Overview } | { token: string; approve: boolean },
   signal: AbortSignal,
+  scope?: RequestScope,
 ) {
   const action = 'prompt' in input ? '/ask' : '/confirm'
-  const response = await request('/chats/' + id + action, 'POST', input, signal)
+  const response = await request('/chats/' + id + action, 'POST', input, signal, scope)
   if (!response.body) throw new Error('The assistant returned an empty stream.')
   yield* parseNDJSON(response.body)
 }
 
-export const trainBert = (data: BertTraining) => json('/training/bert', isResult, 'POST', data)
-export const trainMapper = (data: MapperTraining) => json('/training/mapper', isResult, 'POST', data)
+export const trainBert = (data: BertTraining, scope?: RequestScope) =>
+  json('/training/bert', isResult, 'POST', data, undefined, scope)
+export const trainMapper = (data: MapperTraining, scope?: RequestScope) =>
+  json('/training/mapper', isResult, 'POST', data, undefined, scope)

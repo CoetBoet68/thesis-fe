@@ -10,11 +10,13 @@ from urllib.parse import urlsplit
 
 import requests
 import auth
+import connections
 from fastapi import APIRouter, Depends, HTTPException, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from overview import overview
+from services.api_client import Scope, provider_scope
 from services.history_client import history_owner
 from pipeline import private_notes, ask, bert, confirm, display_messages, history, mapper, pending, public_data
 from pydantic import (
@@ -29,6 +31,7 @@ from pydantic import (
 @asynccontextmanager
 async def lifespan(app):
     auth.init_auth()
+    connections.init_connections()
     yield
 
 
@@ -43,7 +46,23 @@ async def identity(user: auth.User = Depends(auth.require_user)):
 
 def owner_only(user: auth.User = Depends(identity)):
     if not user.is_owner:
-        raise HTTPException(403, "This account has no connected providers.")
+        raise HTTPException(403, "Only the workspace owner can save training examples.")
+
+
+def current_scope(request: Request, user: auth.User = Depends(identity)) -> Scope:
+    snapshot = connections.snapshot(user)
+    revisions = request.headers.getlist("X-Connections-Revision")
+    if revisions != [snapshot["revision"]] and (revisions or snapshot["revision"] != "initial"):
+        raise HTTPException(409, "Connections changed. Refresh and retry.")
+    return Scope.from_snapshot(user, snapshot, auth._cookie_digest(request))
+
+
+async def scoped(scope: Scope = Depends(current_scope)):
+    token = provider_scope.set(scope)
+    try:
+        yield scope
+    finally:
+        provider_scope.reset(token)
 
 
 workspace = APIRouter(dependencies=[Depends(identity)])
@@ -88,6 +107,17 @@ async def protect_api(request: Request, call_next):
         if not same_origin(request):
             return JSONResponse({"detail": "Open the workspace on its original host."}, status_code=403)
         if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
+            path = request.scope["path"]
+            if (
+                path.startswith("/api/connections/")
+                and not (request.method == "POST" and path in {
+                    "/api/connections/github/finish",
+                    "/api/connections/jira/finish",
+                    "/api/connections/calendar/finish",
+                })
+                and "X-Workspace-User" not in request.headers
+            ):
+                return JSONResponse({"detail": "Refresh the signed-in workspace."}, status_code=401)
             length = request.headers.get("content-length", "0")
             if (
                 not length.isascii()
@@ -221,17 +251,19 @@ def stream(events):
 
 
 @workspace.post("/api/chats/{chat_id}/ask")
-def ask_question(chat_id: PositiveInt, question: AskBody, user: auth.User = Depends(identity)):
+def ask_question(chat_id: PositiveInt, question: AskBody, scope: Scope = Depends(scoped)):
     scope_check(chat_id)
-    if not user.is_owner:
-        if question.shortcut:
-            raise HTTPException(403, "No provider is connected to this account.")
+    if question.shortcut and question.shortcut not in scope.accounts:
+        raise HTTPException(403, "Connect this provider and select a destination first.")
+    if not scope.accounts:
         return stream(private_notes(chat_id, question.prompt))
     return stream(ask(chat_id, question.prompt, question.shortcut))
 
 
-@workspace.post("/api/chats/{chat_id}/confirm", dependencies=[Depends(owner_only)])
-def decide(chat_id: PositiveInt, decision: Decision):
+@workspace.post("/api/chats/{chat_id}/confirm")
+def decide(chat_id: PositiveInt, decision: Decision, scope: Scope = Depends(scoped)):
+    if not scope.accounts:
+        raise HTTPException(403, "No provider is connected to this account.")
     scope_check(chat_id)
     return stream(confirm(chat_id, decision.token, decision.approve))
 
@@ -255,12 +287,15 @@ def train_mapper(example: MapperExample):
     return training(mapper.add_training_example, example)
 
 
-@workspace.get("/api/overview", dependencies=[Depends(owner_only)])
-def get_overview():
+@workspace.get("/api/overview")
+def get_overview(scope: Scope = Depends(scoped)):
+    if not scope.accounts:
+        raise HTTPException(403, "No provider is connected to this account.")
     return public_data(overview())
 
 
 app.include_router(auth.router)
+app.include_router(connections.router)
 app.include_router(workspace)
 
 if dist.is_dir():

@@ -16,4 +16,4 @@ COPY app/ ./app/
 COPY --from=frontend /build/ui/dist/ ./ui/dist/
 USER 10001:10001
 EXPOSE 8501
-CMD ["uvicorn", "main:app", "--app-dir", "app", "--host", "0.0.0.0", "--port", "8501"]
+CMD ["uvicorn", "main:app", "--app-dir", "app", "--host", "0.0.0.0", "--port", "8501", "--no-access-log"]

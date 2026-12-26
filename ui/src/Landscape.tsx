@@ -116,18 +116,19 @@ export function Landscape() {
         <g stroke="#0f2b56" strokeWidth="1.8" strokeLinecap="round">
           <path d="M476 80q5-1 9 2 3-5 9-6M516 59q4-1 7 2 3-4 7-5M488 65q3-1 5 1 2-3 5-4" />
         </g>
-        <path
-          stroke="#fff1b1"
-          strokeWidth="1.4"
-          strokeDasharray="4 5"
-          strokeLinecap="round"
-          d="M64 97C154 57 218 124 260 79S216 34 242 69Q268 98 344 52"
-        />
-        <g transform="translate(337 29) rotate(9)">
-          <path fill="#ffdd61" d="M0 26 55 0 40 44 26 29Z" />
-          <path fill="#ffef9f" d="M0 26 55 0 23 25Z" />
-          <path fill="#d69630" d="m23 25 5 14 2-10L55 0Z" />
-          <path fill="#ffe89a" d="m28 39 2-10 4 5Z" />
+        <g transform="translate(331 23) rotate(-8 29 28)">
+          <path d="M29 12V6" stroke="#ffe884" strokeWidth="3" />
+          <circle cx="29" cy="4" r="3.6" fill="#fff3ac" />
+          <rect x="1" y="23" width="56" height="14" rx="5" fill="#e69f31" />
+          <rect x="6" y="12" width="46" height="37" rx="15" fill="#df9429" />
+          <rect x="6" y="10" width="46" height="36" rx="15" fill="#ffda54" />
+          <path d="M10 23q2-10 14-10h8" stroke="#fff0a6" strokeWidth="2.5" strokeLinecap="round" />
+          <rect x="12" y="18" width="34" height="23" rx="9" fill="#0c2043" />
+          <g stroke="#ffdf68" strokeLinecap="round">
+            <path d="M22 25v4m14-4v4" strokeWidth="4" />
+            <path d="M26 34q3 2.6 6 0" strokeWidth="2.2" />
+          </g>
+          <path d="M22 53h14m-11 5h8" stroke="#ffed9d" strokeWidth="2" strokeLinecap="round" />
         </g>
       </g>
     </svg>

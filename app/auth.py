@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS auth_accounts (
     password_hash text,
     google_subject text UNIQUE
 );
+-- Existing identities were explicitly provisioned by the owner. Never treat a
+-- self-registered email as proof of ownership for Google identity linking.
+ALTER TABLE auth_accounts ADD COLUMN IF NOT EXISTS local_only boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS auth_sessions (
     digest bytea PRIMARY KEY,
     account_id uuid NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
@@ -185,8 +188,23 @@ def _public(row) -> User:
     )
 
 
+def _registration_emails() -> set[str]:
+    """Local sign-up requires two explicit settings. A malformed list disables it."""
+    if os.getenv("AUTH_REGISTRATION_ENABLED") != "1":
+        return set()
+    try:
+        entries = os.getenv("AUTH_REGISTRATION_EMAIL_ALLOWLIST", "").split(",")
+        return {_email(entry) for entry in entries} - {_email(os.getenv("AUTH_OWNER_EMAIL", ""))}
+    except ValueError:
+        return set()
+
+
 def _profile(user: User | None):
-    return {"user": user, "google_client_id": _google_client}
+    return {
+        "user": user,
+        "google_client_id": _google_client,
+        "registration_enabled": user is None and bool(_registration_emails()),
+    }
 
 
 def _cookie_digest(request: Request):
@@ -211,6 +229,9 @@ def require_user(request: Request) -> User:
     user = _current(request)
     if user is None:
         raise HTTPException(401, "Please sign in to continue.")
+    expected = request.headers.getlist("X-Workspace-User")
+    if expected and expected != [user.id]:
+        raise HTTPException(401, "The signed-in account changed. Reload the workspace.")
     return user
 
 
@@ -277,6 +298,8 @@ def login(body: Login, request: Request, response: Response):
 
 @router.post("/logout")
 def logout(request: Request, response: Response):
+    if "X-Workspace-User" in request.headers:
+        require_user(request)
     with _database() as conn:
         conn.execute("DELETE FROM auth_sessions WHERE digest=%s", (_cookie_digest(request),))
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
@@ -309,23 +332,56 @@ def change_password(
         return _start_session(conn, row, request, response)
 
 
+def _insert_account(conn, body: Account, email: str, *, local_only: bool):
+    name = body.name.strip()
+    if not name or "\x00" in name:
+        raise HTTPException(422, "Enter a name.")
+    return conn.execute(
+        """INSERT INTO auth_accounts (id, email, name, password_hash, local_only)
+           VALUES (%s, %s, %s, %s, %s) ON CONFLICT (email) DO NOTHING RETURNING *""",
+        (uuid4(), email, name, _new_hash(body.password), local_only),
+    ).fetchone()
+
+
+@router.post("/register")
+def register(body: Account, request: Request, response: Response):
+    allowed = _registration_emails()
+    if not allowed:
+        raise HTTPException(404, "Registration is unavailable.")
+    if _current(request):
+        raise HTTPException(403, "Sign out before creating a new account.")
+    _throttle(request)
+    denied = "Registration is unavailable for this address."
+    try:
+        email = _email(body.email)
+    except ValueError:
+        raise HTTPException(403, denied) from None
+    if email not in allowed:
+        raise HTTPException(403, denied)
+    with _database() as conn:
+        row = _insert_account(conn, body, email, local_only=True)
+        if not row:
+            raise HTTPException(403, denied)
+        return _start_session(conn, row, request, response)
+
+
 @router.post("/accounts")
-def create_account(body: Account, request: Request, owner: User = Depends(require_owner)):
+def create_account(body: Account, request: Request):
+    # Keep trusted provisioning available to isolated developer fixtures only.
+    if os.getenv("AUTH_DEV_OWNER_PROVISIONING") != "1" or request.url.hostname not in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }:
+        raise HTTPException(404, "Account provisioning is unavailable.")
+    owner = require_owner(request)
     _throttle(request, owner.id)
     try:
         email = _email(body.email)
     except ValueError:
         raise HTTPException(422, "Enter a valid email address.") from None
-    name = body.name.strip()
-    if not name or "\x00" in name:
-        raise HTTPException(422, "Enter a name.")
-    password_hash = _new_hash(body.password)
     with _database() as conn:
-        row = conn.execute(
-            """INSERT INTO auth_accounts (id, email, name, password_hash)
-               VALUES (%s, %s, %s, %s) ON CONFLICT (email) DO NOTHING RETURNING *""",
-            (uuid4(), email, name, password_hash),
-        ).fetchone()
+        row = _insert_account(conn, body, email, local_only=False)
         if not row:
             raise HTTPException(409, "That email is already in use.")
         return _profile(_public(row))
@@ -370,7 +426,7 @@ def google_login(body: Google, request: Request, response: Response):
         # simultaneous sign-ins binding one Google subject to different accounts.
         row = conn.execute("SELECT * FROM auth_accounts WHERE email=%s FOR UPDATE", (email,)).fetchone()
         denied = "This Google account is not authorized for this workspace."
-        if not row or row["google_subject"] not in (None, subject):
+        if not row or row["local_only"] or row["google_subject"] not in (None, subject):
             raise HTTPException(403, denied)
         if row["google_subject"] is None:
             try:

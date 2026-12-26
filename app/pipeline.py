@@ -3,7 +3,7 @@
 import json
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from threading import Lock
 from time import monotonic
@@ -12,7 +12,8 @@ import requests
 from config import settings
 from overview import shortcut_markdown, shortcut_read
 from services import ApiClient, BertClient, HistoryClient, LlmClient, MapperClient
-from services.api_client import WRITE_ENDPOINTS
+from services.api_client import WRITE_ENDPOINTS, Unavailable, destination, jira_project, provider_scope
+from services.history_client import history_owner
 
 history = HistoryClient()
 bert = BertClient()
@@ -45,6 +46,7 @@ class Turn:
     endpoint: str
     body: dict
     meta: dict
+    binding: tuple[str, str, bytes | None] = field(repr=False)
 
 
 class Confirmations:
@@ -60,7 +62,7 @@ class Confirmations:
             self._items = {
                 key: item
                 for key, item in self._items.items()
-                if item[0] > now and item[1].chat_id != turn.chat_id
+                if item[0] > now and (item[1].chat_id, item[1].binding[0]) != (turn.chat_id, turn.binding[0])
             }
             if len(self._items) >= 128:
                 self._items.pop(next(iter(self._items)))
@@ -68,17 +70,21 @@ class Confirmations:
             self._items[token] = (now + 300, turn)
             return token
 
-    def take(self, chat_id: int, token: str) -> Turn | None:
+    def take(self, chat_id: int, token: str, binding: tuple[str, str, bytes | None]) -> Turn | None:
         with self._lock:
             item = self._items.get(token)
-            if item is None or item[1].chat_id != chat_id:
+            if item is None or item[1].chat_id != chat_id or item[1].binding != binding:
                 return None
             del self._items[token]
             return item[1] if item[0] > monotonic() else None
 
     def discard(self, chat_id: int):
+        user = history_owner.get()
         with self._lock:
-            self._items = {key: item for key, item in self._items.items() if item[1].chat_id != chat_id}
+            self._items = {
+                key: item for key, item in self._items.items()
+                if (item[1].chat_id, item[1].binding[0]) != (chat_id, user)
+            }
 
 
 pending = Confirmations()
@@ -162,7 +168,10 @@ def run_shortcut(chat_id: int, shortcut: str):
                 "error": None,
             },
         }
-        yield finish(chat_id, public_data(shortcut_markdown(shortcut, rows)), meta)
+        content = shortcut_markdown(shortcut, rows, result.request_body.get("repo", ""))
+        yield finish(chat_id, public_data(content), meta)
+    except Unavailable as exc:
+        yield fail(chat_id, "api", str(exc))
     except SERVICE_ERRORS:
         yield fail(chat_id, "api", "Live results are unavailable. Try refreshing the overview.")
 
@@ -192,7 +201,7 @@ def requested_mapping(prompt: str, predicted: dict) -> dict | None:
     if not fields or not fields["text"].strip():
         return None
     key = fields["key"].upper()
-    if key.split("-")[0] != (settings.jira_project_key or "").upper():
+    if key.split("-")[0] != jira_project():
         return None
     return {"endpoint": _COMMENT, "issue_id": key, "body": fields["text"].strip()}
 
@@ -245,7 +254,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             return
         mapping = requested_mapping(prompt, result.output_json)
         if mapping is None:
-            example = (settings.jira_project_key or "PROJECT").upper() + "-123"
+            example = (jira_project() or "PROJECT") + "-123"
             yield fail(
                 chat_id, stage,
                 "Use one issue from this project, then a colon and the exact comment. "
@@ -273,17 +282,24 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         }
         if mapping != result.output_json:
             meta["mapper"]["model_mapping"] = result.output_json
-        turn = Turn(chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta)
+        turn = Turn(
+            chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta,
+            provider_scope.get().binding,
+        )
         if endpoint in WRITE_ENDPOINTS:
             yield line(
                 {
                     "type": "confirm",
+                    "destination": public_data(destination(endpoint, body)),
                     "token": pending.add(turn),
                     "endpoint": endpoint,
                     "body": public_data(body),
                 }
             )
             return
+    except Unavailable as exc:
+        yield fail(chat_id, "api", str(exc))
+        return
     except SERVICE_ERRORS:
         message = (
             "Intent detection failed. Check BERT availability."
@@ -296,7 +312,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
 
 
 def confirm(chat_id: int, token: str, approve: bool):
-    turn = pending.take(chat_id, token)
+    turn = pending.take(chat_id, token, provider_scope.get().binding)
     if not turn:
         yield line(
             {
@@ -415,6 +431,8 @@ def execute(turn: Turn):
         turn.meta["llm"] = {"latency_seconds": elapsed, "error": None}
         yield phase(stage, payload, {"text": content}, elapsed)
         yield finish(turn.chat_id, content, turn.meta)
+    except Unavailable as exc:
+        yield fail(turn.chat_id, "api", str(exc))
     except SERVICE_ERRORS:
         message = (
             "The integration could not be reached."
@@ -432,6 +450,7 @@ def private_notes(chat_id: int, prompt: str):
     except SERVICE_ERRORS:
         yield line({"type": "error", "message": "Could not save your notes."})
         return
+    pending.discard(chat_id)
     yield status("llm")
     start = monotonic()
     payload = {

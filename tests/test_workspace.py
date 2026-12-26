@@ -48,9 +48,25 @@ def response(payload, status=200):
     return result
 
 
-class WorkspaceTests(unittest.TestCase):
+class WorkspaceFixture(unittest.TestCase):
+    def snapshot(self, user):
+        project = {
+            "id": "workspace", "label": "Project connection", "active": True,
+            "target": None, "reconnect": False,
+        }
+        return {
+            "revision": "initial",
+            "providers": [
+                {"provider": name, "configured": False, "accounts": [project] if user.is_owner else []}
+                for name in ("jira", "github", "calendar")
+            ],
+        }
+
     def setUp(self):
         self.enterContext(patch("auth.init_auth"))
+        self.enterContext(patch("connections.init_connections"))
+        self.enterContext(patch("connections.snapshot", side_effect=self.snapshot))
+        self.enterContext(patch("connections.get_active", return_value=None))
         self.user = auth.User(id=auth.OWNER_ID, email="owner@example.test", name="Owner",
                               is_owner=True, has_password=True)
         main.app.dependency_overrides[auth.require_user] = lambda: self.user
@@ -141,6 +157,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("fake-secret", result.text)
         return [json.loads(line) for line in result.iter_lines()]
 
+
+class WorkspaceTests(WorkspaceFixture):
     def test_chat_crud_and_health(self):
         self.assertEqual(self.client.get("/_stcore/health").text, "ok")
         self.assertEqual(self.client.get("/api/chats").json(), [{"id": 1, "name": "Demo"}])
@@ -292,7 +310,8 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
         token = self.stream()[-1]["token"]
         with ThreadPoolExecutor(max_workers=4) as pool:
-            takes = list(pool.map(lambda _: pipeline.pending.take(1, token), range(8)))
+            binding = (self.user.id, "initial", None)
+            takes = list(pool.map(lambda _: pipeline.pending.take(1, token, binding), range(8)))
         self.assertEqual(sum(turn is not None for turn in takes), 1)
         self.assertFalse(self.api_calls)
 
