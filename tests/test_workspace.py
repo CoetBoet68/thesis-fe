@@ -1,0 +1,371 @@
+"""HTTP contract tests. Replace all Requests transports with synthetic services."""
+
+import io
+import json
+import os
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import requests
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+with (
+    patch.dict(
+        os.environ,
+        clear=True,
+        JIRA_PROJECT_KEY="KAN",
+        GITHUB_OWNER="CoetBoet68",
+        GCAL_CALENDAR_ID="workspace",
+        API_BASIC_USER="synthetic",
+        API_BASIC_PASSWORD="fake-secret",
+        MAPPER_API_TOKEN="fake-secret",
+        HISTORY_BASIC_PASSWORD="fake-secret",
+    ),
+    patch("dotenv.load_dotenv"),
+):
+    import main
+    import pipeline
+    from services.api_client import READ_ENDPOINTS, WRITE_ENDPOINTS
+
+
+def response(payload, status=200):
+    result = requests.Response()
+    result.status_code = status
+    result._content = json.dumps(payload).encode()
+    result._content_consumed = True
+    return result
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.client = self.enterContext(TestClient(main.app, base_url="http://localhost:8501"))
+        self.enterContext(patch("requests.sessions.Session.request", side_effect=self.service))
+        self.enterContext(patch.object(pipeline, "pending", pipeline.Confirmations()))
+        self.enterContext(patch.object(main, "pending", pipeline.pending))
+        self.mapping = {"endpoint": "/jira/issues:search"}
+        self.api_calls = []
+        self.messages = []
+        self.training = []
+        self.unavailable = None
+        self.redirect = None
+        self.empty_source = None
+
+    def service(self, method, url, **kwargs):
+        self.assertIs(kwargs.get("allow_redirects"), False)
+        path = urlsplit(url).path
+        payload = kwargs.get("json")
+        if path == self.unavailable:
+            raise requests.Timeout("private downstream details fake-secret")
+        if path == self.redirect:
+            return response({"error": "private downstream details fake-secret"}, 302)
+        if path in {"/chats", "/chats/1"}:
+            chat = {"id": 1, "name": (payload or {}).get("name", "Demo")}
+            return response([chat] if method.lower() == "get" else chat)
+        if path == "/chats/1/messages":
+            if payload:
+                self.messages.append(payload)
+            return response(payload or self.messages)
+        if path == "/training-examples":
+            self.training.append(payload)
+            return response({"id": 18, "token": "fake-secret"}, 201)
+        if path == "/infer":
+            if "text" in payload:
+                return response({"prediction": "example", "headers": {"X-API-Key": "fake-secret"}})
+            return response({**payload, "output_json": self.mapping, "raw_output": "example"})
+        if path == "/infer/stream":
+            result = requests.Response()
+            result.status_code = 200
+            # Split the first emoji between two reads.
+            result.raw = io.BytesIO(("x" * 1023 + "🦊 café").encode())
+            return result
+        if path in READ_ENDPOINTS | WRITE_ENDPOINTS:
+            self.api_calls.append((path, payload))
+            if path == self.empty_source:
+                upstream = {"issues": []}
+            elif path == "/jira/issues:search":
+                upstream = {"issues": [{"key": "KAN-9", "status": "Open", "summary": "Example"}]}
+            elif path == "/github/pulls:list":
+                upstream = [
+                    {
+                        "html_url": f"https://github.com/CoetBoet68/{payload['repo']}/pull/42",
+                        "title": "Test",
+                        "state": "open",
+                    }
+                ]
+            elif path == "/gcal/events:list":
+                upstream = {
+                    "events": [
+                        {
+                            "id": "sample",
+                            "htmlLink": "https://calendar.google.com.evil.example/calendar/",
+                            "start": {"date": "2026-03-01"},
+                            "end": {"date": "2026-03-02"},
+                        }
+                    ]
+                }
+            else:
+                upstream = {"id": 7}
+            return response({"upstream": upstream})
+        self.fail(f"Unknown service route {path}")
+
+    def stream(self, action="ask", chat_id=1, **body):
+        result = self.client.post(
+            f"/api/chats/{chat_id}/{action}", json=body or {"prompt": "Can you help? 🦊"}
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("application/x-ndjson", result.headers["content-type"])
+        self.assertIn("no-store", result.headers["cache-control"])
+        self.assertNotIn("fake-secret", result.text)
+        return [json.loads(line) for line in result.iter_lines()]
+
+    def test_chat_crud_and_health(self):
+        self.assertEqual(self.client.get("/_stcore/health").text, "ok")
+        self.assertEqual(self.client.get("/api/chats").json(), [{"id": 1, "name": "Demo"}])
+        self.assertEqual(self.client.post("/api/chats", json={"name": "Café"}).json()["name"], "Café")
+        self.assertEqual(self.client.patch("/api/chats/1", json={"name": "New"}).json()["name"], "New")
+        self.assertEqual(self.client.delete("/api/chats/1").status_code, 204)
+        self.assertEqual(self.client.get("/api/chats/0/messages").status_code, 422)
+
+    def test_origin_json_and_validation(self):
+        url = "/api/chats"
+        for headers in (
+            {"Origin": "https://third-party.invalid"},
+            {"Origin": "null"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Host": "third-party.invalid"},
+            {"Origin": "https://third-party.invalid", "X-Forwarded-Host": "third-party.invalid"},
+        ):
+            self.assertEqual(self.client.post(url, json={"name": "test"}, headers=headers).status_code, 403)
+        self.assertEqual(self.client.post(url, content="{}").status_code, 415)
+        self.assertEqual(self.client.post(url, json={"name": " "}).status_code, 422)
+        self.assertEqual(
+            self.client.post(
+                url,
+                json={"name": "Demo"},
+                headers={"Origin": "https://it-assistant.dev", "Host": "it-assistant.dev"},
+            ).status_code,
+            200,
+        )
+
+    def test_pipeline_and_unicode_history(self):
+        events = self.stream()
+        phases = ["bert", "mapper", "api", "llm"]
+        for kind in ("status", "phase"):
+            self.assertEqual([e["phase"] for e in events if e["type"] == kind], phases)
+        self.assertEqual(events[-1]["type"], "done")
+        reply = events[-1]["message"]
+        self.assertEqual(reply["content"], "x" * 1023 + "🦊 café")
+        self.assertEqual(reply["content"], "".join(e["text"] for e in events if e["type"] == "delta"))
+        self.assertEqual(self.messages[1], reply)
+        self.assertEqual(self.messages[0]["role"], "user")
+        self.assertEqual(self.client.get("/api/chats/1/messages").json(), self.messages)
+
+    def test_all_writes_require_one_time_chat_specific_approval(self):
+        for endpoint in sorted(WRITE_ENDPOINTS):
+            with self.subTest(endpoint=endpoint):
+                self.api_calls.clear()
+                self.mapping = {
+                    "endpoint": endpoint,
+                    "project": "OTHER",
+                    "summary": "Test",
+                    "issuetype": "Task",
+                    "owner": "other",
+                    "calendarId": "other",
+                    "attendees": ["other"],
+                }
+                confirm = self.stream()[-1]
+                self.assertEqual(confirm["type"], "confirm")
+                decision = {"token": confirm["token"], "approve": True}
+                self.assertEqual(self.stream("confirm", chat_id=2, **decision)[-1]["type"], "error")
+                self.assertFalse(self.api_calls)
+                self.assertEqual(self.stream("confirm", **decision)[-1]["type"], "done")
+                self.assertEqual(self.stream("confirm", **decision)[-1]["type"], "error")
+                self.assertEqual(self.api_calls, [(endpoint, confirm["body"])])
+                if endpoint.startswith("/github/"):
+                    self.assertEqual(confirm["body"]["owner"], "CoetBoet68")
+                elif endpoint.startswith("/gcal/"):
+                    self.assertEqual(confirm["body"]["calendarId"], "workspace")
+                    self.assertNotIn("attendees", confirm["body"])
+                elif endpoint == "/jira/issues:create":
+                    self.assertEqual(confirm["body"]["project"], "KAN")
+
+    def test_reject_expire_and_race(self):
+        self.mapping = {"endpoint": "/jira/issues:create", "summary": "Example", "issuetype": "Task"}
+        token = self.stream()[-1]["token"]
+        self.assertEqual(self.stream("confirm", token=token, approve=False)[-1]["type"], "done")
+        self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
+        with patch("pipeline.monotonic", return_value=0):
+            token = self.stream()[-1]["token"]
+        with patch("pipeline.monotonic", return_value=301):
+            self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
+        token = self.stream()[-1]["token"]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            takes = list(pool.map(lambda _: pipeline.pending.take(1, token), range(8)))
+        self.assertEqual(sum(turn is not None for turn in takes), 1)
+        self.assertFalse(self.api_calls)
+
+    def test_failure_messages_and_unsupported_endpoints(self):
+        for endpoint in (
+            "https://example.invalid",
+            "/jira/issues:search?x=1",
+            "/../admin",
+            "/gcal/events:delete",
+        ):
+            self.mapping = {"endpoint": endpoint}
+            self.assertEqual(self.stream()[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+        self.unavailable = "/infer"
+        self.assertEqual(self.stream()[-1]["type"], "error")
+        self.unavailable = "/chats"
+        response = self.client.get("/api/chats")
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("fake-secret", response.text)
+
+    def test_training_examples_return_only_ids(self):
+        for service, body in (
+            ("bert", {"label": "example"}),
+            ("mapper", {"intent": "example", "ref_date": "2026-01-02T00:00:00Z", "target": self.mapping}),
+        ):
+            result = self.client.post("/api/training/" + service, json={"prompt": "Hello", **body})
+            self.assertEqual(result.json(), {"id": 18})
+            self.assertEqual(self.training[-1]["source"], "chat")
+
+    def test_redirect_is_never_treated_as_success(self):
+        self.redirect = "/chats/1"
+        self.assertEqual(self.client.delete("/api/chats/1").status_code, 502)
+        self.redirect = "/jira/issues:search"
+        self.assertEqual(self.stream()[-1]["type"], "error")
+
+    def test_private_fields_are_not_replayed_or_confirmed(self):
+        self.messages.append(
+            {
+                "role": "assistant",
+                "content": "Legacy error fake-secret",
+                "meta": {"Authorization": "fake-secret", "max_new_tokens": 256},
+            }
+        )
+        result = self.client.get("/api/chats/1/messages")
+        self.assertNotIn("fake-secret", result.text)
+        self.assertEqual(result.json()[0]["meta"], {"max_new_tokens": 256})
+        self.mapping = {
+            "endpoint": "/github/pulls/comments:create",
+            "headers": {"X-API-Key": "fake-secret"},
+        }
+        self.assertEqual(self.stream()[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_overview_bounded_reads_and_partial_failure(self):
+        data = self.client.get("/api/overview").json()
+        self.assertEqual([pr["id"] for pr in data["github"]], ["thesis-fe#42", "thesis-bert#42"])
+        self.assertEqual(data["github"][0]["url"], "https://github.com/CoetBoet68/thesis-fe/pull/42")
+        self.assertEqual(data["jira"][0]["url"], "https://it-assistant.atlassian.net/browse/KAN-9")
+        self.assertEqual(data["calendar"][0]["start"], "2026-03-01")
+        self.assertIsNone(data["calendar"][0]["url"])
+        calls = dict(self.api_calls)
+        self.assertEqual(set(calls), {"/jira/issues:search", "/github/pulls:list", "/gcal/events:list"})
+        self.assertEqual(
+            {body["repo"] for path, body in self.api_calls if path == "/github/pulls:list"},
+            {"thesis-fe", "thesis-bert"},
+        )
+        self.assertEqual(calls["/jira/issues:search"]["issue_types"], ["Task"])
+        self.assertEqual(calls["/jira/issues:search"]["maxResults"], 5)
+        calendar = calls["/gcal/events:list"]
+        self.assertEqual(
+            (
+                datetime.fromisoformat(calendar["timeMax"]) - datetime.fromisoformat(calendar["timeMin"])
+            ).days,
+            7,
+        )
+        self.assertEqual(calendar["calendarId"], "workspace")
+        self.unavailable = "/github/pulls:list"
+        data = self.client.get("/api/overview").json()
+        self.assertIsNone(data["github"])
+        self.assertEqual(len(data["jira"]), 1)
+
+    def test_shortcuts_only_issue_the_expected_live_read(self):
+        self.unavailable = "/infer"
+        for shortcut, endpoint, expected in (
+            ("jira", "/jira/issues:search", "[KAN-9](https://it-assistant.atlassian.net/browse/KAN-9)"),
+            (
+                "github",
+                "/github/pulls:list",
+                "[thesis-fe#42](https://github.com/CoetBoet68/thesis-fe/pull/42)",
+            ),
+            ("calendar", "/gcal/events:list", "2026-03-01 (all day)"),
+        ):
+            with self.subTest(shortcut=shortcut):
+                self.api_calls.clear()
+                events = self.stream(prompt="Choose the shortcut", shortcut=shortcut)
+                self.assertEqual([event["type"] for event in events], ["status", "phase", "done"])
+                self.assertEqual([event["phase"] for event in events[:2]], ["api", "api"])
+                message = events[2]["message"]
+                self.assertIn(expected, message["content"])
+                self.assertNotIn("evil.example", message["content"])
+                self.assertEqual(message["meta"]["shortcut"], shortcut)
+                self.assertEqual(message["meta"]["api"]["endpoint"], endpoint)
+                self.assertEqual(self.messages[-1], message)
+                self.assertEqual(len(self.api_calls), 1)
+                path, body = self.api_calls[0]
+                self.assertEqual(path, endpoint)
+                self.assertEqual(body, events[1]["request"]["body"])
+                if shortcut == "jira":
+                    self.assertEqual(body, {"issue_types": ["Task"], "maxResults": 5})
+                elif shortcut == "github":
+                    self.assertEqual(body["repo"], "thesis-fe")
+                    self.assertEqual(body["state"], "open")
+                else:
+                    self.assertEqual(
+                        (
+                            datetime.fromisoformat(body["timeMax"])
+                            - datetime.fromisoformat(body["timeMin"])
+                        ).days,
+                        7,
+                    )
+
+    def test_shortcut_rejects_unknown_names_and_distinguishes_empty_from_failure(self):
+        invalid = self.client.post(
+            "/api/chats/1/ask", json={"prompt": "Example", "shortcut": "/jira/issues:create"}
+        )
+        self.assertEqual(invalid.status_code, 422)
+        self.assertFalse(self.api_calls)
+        self.assertFalse(self.messages)
+        self.unavailable = "/jira/issues:search"
+        events = self.stream(prompt="Example", shortcut="jira")
+        self.assertEqual(events[-1]["type"], "error")
+        self.unavailable = None
+        self.empty_source = "/jira/issues:search"
+        events = self.stream(prompt="Example", shortcut="jira")
+        self.assertEqual(events[-1]["message"]["content"], "No Jira tasks found in KAN.")
+
+    def test_shortcut_escapes_title_and_formats_times(self):
+        text = pipeline.shortcut_markdown(
+            "calendar",
+            [
+                {
+                    "title": "[Open](https://evil.example)\n**spoof**",
+                    "url": None,
+                    "status": "confirmed",
+                    "start": "2026-03-06T09:00:00+02:00",
+                    "end": "2026-03-06T10:00:00+02:00",
+                }
+            ],
+        )
+        self.assertNotIn("[Open](", text)
+        self.assertNotIn("**spoof**", text)
+        self.assertIn("2026-03-06 07:00 – 2026-03-06 08:00 UTC", text)
+
+    def test_plain_prompt_uses_models_and_strips_only_trailing_control_markers(self):
+        chunks = ["An internal </|assistant> example.", "</|ass", "istant>", "<|im_end|>\n"]
+        with patch.object(pipeline.llm, "stream_summarization", return_value=chunks):
+            events = self.stream(prompt="Show me the latest Jira tasks in project KAN.")
+        self.assertEqual(events[0]["phase"], "bert")
+        expected = "An internal </|assistant> example."
+        self.assertEqual(events[-1]["message"]["content"], expected)
+        self.assertEqual(self.messages[-1]["content"], expected)
+        self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), expected)

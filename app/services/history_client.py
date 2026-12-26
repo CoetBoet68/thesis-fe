@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+import config
 import requests
 from requests.auth import HTTPBasicAuth
-
-import config
+from services.http import require_success
 
 
 class HistoryClient:
@@ -38,27 +38,30 @@ class HistoryClient:
             self._url("/chats"),
             json=payload or {},
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()
 
     def list_chats(self) -> List[Dict[str, Any]]:
         resp = requests.get(
             self._url("/chats"),
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()
 
     def get_chat(self, chat_id: int) -> Dict[str, Any]:
         resp = requests.get(
             self._url(f"/chats/{chat_id}"),
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()
 
     def update_chat_name(self, chat_id: int, name: str) -> Dict[str, Any]:
@@ -67,26 +70,29 @@ class HistoryClient:
             self._url(f"/chats/{chat_id}"),
             json=payload,
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()
 
     def delete_chat(self, chat_id: int) -> None:
         resp = requests.delete(
             self._url(f"/chats/{chat_id}"),
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
 
     def list_messages(self, chat_id: int) -> List[Dict[str, Any]]:
         resp = requests.get(
             self._url(f"/chats/{chat_id}/messages"),
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()
 
     def create_message(
@@ -103,7 +109,8 @@ class HistoryClient:
             self._url(f"/chats/{chat_id}/messages"),
             json=payload,
             auth=self.auth,
+            allow_redirects=False,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()

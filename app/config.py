@@ -17,11 +17,9 @@ def _split_list(value: str | None) -> List[str]:
 
 @dataclass
 class Settings:
-    bert_base_url: str = os.getenv("BERT_BASE_URL", "https://bert.it-assistant.site")
-    mapper_base_url: str = os.getenv(
-        "MAPPER_BASE_URL", "https://mapper.it-assistant.site/infer"
-    )
-    api_base_url: str = os.getenv("API_BASE_URL", "https://api.it-assistant.site")
+    bert_base_url: str = os.getenv("BERT_BASE_URL", "http://thesis-bert.assistant.svc.cluster.local")
+    mapper_base_url: str = os.getenv("MAPPER_BASE_URL", "http://thesis-mapper.assistant.svc.cluster.local")
+    api_base_url: str = os.getenv("API_BASE_URL", "http://thesis-api.assistant.svc.cluster.local")
 
     api_basic_user: str | None = os.getenv("API_BASIC_USER")
     api_basic_password: str | None = os.getenv("API_BASIC_PASSWORD")
@@ -32,16 +30,17 @@ class Settings:
     bert_auth_header: str = os.getenv("BERT_AUTH_HEADER", "X-API-Key")
     mapper_auth_header: str = os.getenv("MAPPER_AUTH_HEADER", "X-API-Key")
 
-    llm_base_url: str = os.getenv("LLM_BASE_URL", "https://llm.it-assistant.site")
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "http://thesis-llm.assistant.svc.cluster.local")
     llm_api_token: str | None = os.getenv("LLM_API_TOKEN")
     llm_auth_header: str = os.getenv("LLM_AUTH_HEADER", "X-API-Key")
 
     history_base_url: str = os.getenv(
-        "HISTORY_BASE_URL", "https://history.it-assistant.site"
+        "HISTORY_BASE_URL", "http://thesis-history.assistant.svc.cluster.local"
     )
     history_basic_user: str | None = os.getenv("HISTORY_BASIC_USER")
     history_basic_password: str | None = os.getenv("HISTORY_BASIC_PASSWORD")
 
+    jira_base_url: str = os.getenv("JIRA_BASE_URL", "https://it-assistant.atlassian.net")
     jira_project_key: str | None = os.getenv("JIRA_PROJECT_KEY")
     github_owner: str | None = os.getenv("GITHUB_OWNER")
     gcal_calendar_id: str = os.getenv("GCAL_CALENDAR_ID", "primary")
