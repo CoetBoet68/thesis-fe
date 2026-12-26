@@ -19,9 +19,10 @@ import { useWorkspace, type Workspace } from './useWorkspace'
 import { Landscape } from './Landscape'
 import { Conversation } from './Conversation'
 import { Brand, Digest, providers, sources, type Source } from './Overview'
+import { AccountSettings, type User } from './Account'
 import type { Chat } from './api'
 
-type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'connections' | 'profile' }
+type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'account' }
 type Editor = RefObject<HTMLTextAreaElement | null>
 const examples = {
   jira: ['Jira issues', 'Show me the latest Jira tasks in project KAN.'],
@@ -33,11 +34,13 @@ function Composer({
   w,
   editor,
   draft,
+  connected,
   change,
 }: {
   w: Workspace
   editor: Editor
   draft: string
+  connected: boolean
   change: (v: string) => void
 }) {
   const [shortcut, setShortcut] = useState<Source>()
@@ -76,7 +79,11 @@ function Composer({
         aria-label="Message"
         ref={editor}
         rows={1}
-        placeholder="Ask about your issues, pull requests or meetings…"
+        placeholder={
+          connected
+            ? 'Ask about your issues, pull requests or meetings…'
+            : 'Paste your meeting notes for a private summary…'
+        }
         value={draft}
         onChange={(e) => {
           setShortcut(undefined)
@@ -92,21 +99,22 @@ function Composer({
         }}
       />
       <div className="tools">
-        {sources.map((key) => (
-          <button
-            type="button"
-            className="suggest"
-            aria-pressed={key === shortcut && draft === examples[key][1]}
-            key={key}
-            title={examples[key][1]}
-            aria-label={'Suggest ' + examples[key][0]}
-            disabled={locked || draft.length + examples[key][1].length + 1 > 16000}
-            onClick={() => insert(key)}
-          >
-            <Brand name={key} />
-            <span>{examples[key][0]}</span>
-          </button>
-        ))}
+        {connected &&
+          sources.map((key) => (
+            <button
+              type="button"
+              className="suggest"
+              aria-pressed={key === shortcut && draft === examples[key][1]}
+              key={key}
+              title={examples[key][1]}
+              aria-label={'Suggest ' + examples[key][0]}
+              disabled={locked || draft.length + examples[key][1].length + 1 > 16000}
+              onClick={() => insert(key)}
+            >
+              <Brand name={key} />
+              <span>{examples[key][0]}</span>
+            </button>
+          ))}
         {draft.length >= 15500 && <small>{16000 - draft.length} left</small>}
         <button
           className="send"
@@ -132,6 +140,7 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
   return (
     <dialog
       ref={ref}
+      className={title === 'Account settings' ? 'account-dialog' : undefined}
       aria-labelledby="modal-heading"
       onCancel={(e) => {
         e.preventDefault()
@@ -181,8 +190,9 @@ function Greeting({ name }: { name: string }) {
   )
 }
 
-export default function App() {
-  const w = useWorkspace()
+export default function App({ user, signOut }: { user: User; signOut: () => Promise<void> }) {
+  const connected = user.is_owner
+  const w = useWorkspace(connected)
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [debug, setDebug] = useState(false)
@@ -190,13 +200,7 @@ export default function App() {
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState<Modal | null>(null)
   const [name, setName] = useState('')
-  const [profile, setProfile] = useState(() => {
-    try {
-      return localStorage.getItem('display-name')?.slice(0, 40) || ''
-    } catch {
-      return ''
-    }
-  })
+  const profile = user.name
   const initials = profile
     .split(/\s+/)
     .slice(0, 2)
@@ -254,7 +258,7 @@ export default function App() {
       setSearch('')
     }
   }
-  const composer = <Composer w={w} editor={editor} draft={draft} change={setDraft} />
+  const composer = <Composer connected={connected} w={w} editor={editor} draft={draft} change={setDraft} />
   return (
     <div className={'shell' + (collapsed ? ' collapsed' : '') + (mobile ? ' drawer' : '')}>
       {mobile && <button className="scrim" onClick={() => setMobile(false)} aria-label="Close sidebar" />}
@@ -312,19 +316,23 @@ export default function App() {
             ))
           )}
         </nav>
-        <div className="connections">
-          <div className="label">Connections</div>
-          {sources.map((key) => (
-            <button key={key} onClick={() => setModal({ type: 'connections' })}>
-              <Brand name={key} />
-              {providers[key]}
-              <span
-                className={'dot ' + (w.loadingOverview ? 'loading' : w.overview[key] ? 'ok' : 'unavailable')}
-                aria-label={w.loadingOverview ? 'Checking' : w.overview[key] ? 'Connected' : 'Unavailable'}
-              />
-            </button>
-          ))}
-        </div>
+        {connected && (
+          <div className="connections">
+            <div className="label">Connections</div>
+            {sources.map((key) => (
+              <button key={key} onClick={() => setModal({ type: 'account' })}>
+                <Brand name={key} />
+                {providers[key]}
+                <span
+                  className={
+                    'dot ' + (w.loadingOverview ? 'loading' : w.overview[key] ? 'ok' : 'unavailable')
+                  }
+                  aria-label={w.loadingOverview ? 'Checking' : w.overview[key] ? 'Connected' : 'Unavailable'}
+                />
+              </button>
+            ))}
+          </div>
+        )}
       </aside>
       <main inert={mobile}>
         <div className="topbar">
@@ -354,26 +362,29 @@ export default function App() {
             </>
           )}
           <div className="top-actions">
-            <button
-              role="switch"
-              aria-checked={debug}
-              aria-label="Debug mode"
-              title="Show diagnostics and training tools in chats"
-              className="debug"
-              onClick={() => setDebug(!debug)}
-            >
-              <SquareTerminal size={17} />
-              <span>Debug mode</span>
-              <i />
-            </button>
-            <span className="divider" />
+            {connected && (
+              <>
+                <button
+                  role="switch"
+                  aria-checked={debug}
+                  aria-label="Debug mode"
+                  title="Show diagnostics and training tools in chats"
+                  className="debug"
+                  onClick={() => setDebug(!debug)}
+                >
+                  <SquareTerminal size={17} />
+                  <span>Debug mode</span>
+                  <i />
+                </button>
+                <span className="divider" />
+              </>
+            )}
             <button
               className="avatar"
-              aria-label="Personalise workspace"
-              title="Personalise workspace"
+              aria-label="Account settings"
+              title="Account settings"
               onClick={() => {
-                setName(profile)
-                setModal({ type: 'profile' })
+                setModal({ type: 'account' })
               }}
             >
               {initials || <UserRound size={17} />}
@@ -397,7 +408,20 @@ export default function App() {
                 <Greeting name={profile} />
                 {composer}
               </section>
-              <Digest w={w} />
+              {connected ? (
+                <Digest w={w} />
+              ) : (
+                <section className="digest member-help">
+                  <h2>Private meeting notes</h2>
+                  <p>
+                    Paste a transcript or your notes above to generate a summary. Find your saved chats in the
+                    sidebar.
+                  </p>
+                  <button className="soft" onClick={() => setModal({ type: 'account' })}>
+                    Account settings
+                  </button>
+                </section>
+              )}
             </div>
           </div>
         ) : (
@@ -415,63 +439,18 @@ export default function App() {
       {modal && (
         <Dialog
           title={
-            modal.type === 'profile'
-              ? 'Personalise workspace'
-              : modal.type === 'connections'
-                ? 'Connections'
-                : modal.type === 'edit'
-                  ? 'Manage chat'
-                  : 'Delete chat?'
+            modal.type === 'account'
+              ? 'Account settings'
+              : modal.type === 'edit'
+                ? 'Manage chat'
+                : 'Delete chat?'
           }
           close={() => {
             if (!w.busy || !('chat' in modal)) setModal(null)
           }}
         >
-          {modal.type === 'profile' ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                setProfile(name.trim())
-                try {
-                  localStorage.setItem('display-name', name.trim())
-                } catch {
-                  /* Session-only when storage is disabled. */
-                }
-                setModal(null)
-              }}
-            >
-              <p>
-                Your display name customises this browser’s greeting. Chat history is shared by this
-                workspace.
-              </p>
-              <label>
-                Display name
-                <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
-              </label>
-              <div className="buttons">
-                <button className="primary" type="submit">
-                  Save preferences
-                </button>
-              </div>
-            </form>
-          ) : !('chat' in modal) ? (
-            <>
-              <p>Connection status reflects the latest overview refresh.</p>
-              {sources.map((key) => (
-                <div className="service" key={key}>
-                  <Brand name={key} />
-                  {providers[key]}
-                  <span>
-                    {w.loadingOverview ? 'Checking…' : w.overview[key] ? 'Connected' : 'Unavailable'}
-                  </span>
-                </div>
-              ))}
-              <div className="buttons">
-                <button className="soft" disabled={w.loadingOverview} onClick={w.refreshOverview}>
-                  Refresh connections
-                </button>
-              </div>
-            </>
+          {!('chat' in modal) ? (
+            <AccountSettings user={user} signOut={signOut} overview={w.overview} />
           ) : (
             <form
               onSubmit={(e) => {

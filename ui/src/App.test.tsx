@@ -46,7 +46,7 @@ const chats = [
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
 
-async function workspace(routes: Record<string, () => Response> = {}) {
+async function workspace(routes: Record<string, () => Response> = {}, owner = true) {
   const calls: { route: string; body: unknown }[] = []
   const handlers: Record<string, () => Response> = {
     'GET /api/chats': () => Response.json(chats),
@@ -66,7 +66,16 @@ async function workspace(routes: Record<string, () => Response> = {}) {
   const user = userEvent.setup()
   render(
     <StrictMode>
-      <App />
+      <App
+        user={{
+          id: '123',
+          name: 'Alex James',
+          email: 'alex@example.org',
+          is_owner: owner,
+          has_password: true,
+        }}
+        signOut={vi.fn()}
+      />
     </StrictMode>,
   )
   await screen.findByRole('button', { name: 'Sprint planning' })
@@ -294,13 +303,18 @@ it.each([
   expect(changes().at(-1)).toEqual({ route: 'POST /api/chats/11/ask', body: { prompt, shortcut } })
 })
 
-it('keeps the display name local to the browser', async () => {
+it('uses the account name and opens the signed-in settings', async () => {
   const { user, changes } = await workspace()
-  await user.click(button('Personalise workspace'))
-  await user.type(screen.getByLabelText('Display name'), 'Alex James')
-  await user.click(button('Save preferences'))
-  expect(button('Personalise workspace').textContent).toBe('AJ')
-  expect(localStorage.getItem('display-name')).toBe('Alex James')
+  expect(button('Account settings').textContent).toBe('AJ')
+  await user.click(button('Account settings'))
+  expect(screen.getByRole('dialog').textContent).toContain('alex@example.org')
   expect(changes()).toEqual([])
-  localStorage.removeItem('display-name')
+})
+
+it('does not request the owner overview or offer shared providers to members', async () => {
+  const { calls } = await workspace({}, false)
+  expect(screen.getByText('Private meeting notes')).toBeTruthy()
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Suggest Jira issues' })).toBeNull()
+  expect(calls.map((c) => c.route)).toEqual(['GET /api/chats'])
 })

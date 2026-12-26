@@ -54,11 +54,19 @@ Stop the local Uvicorn process before starting the container on the same port. V
 
 The [Dockerfile](Dockerfile) builds static assets with Node and starts one non-root Python worker. Keep one worker while pending confirmations are in memory. Forward the public host and origin through the proxy and preserve streaming. Restrict access to trusted users at the network boundary. A push to `main` triggers the [image workflow](.github/workflows/build-and-push.yaml). Verify the deployed digest and record the result on the linked Jira ticket.
 
+## Accounts and deployment order
+
+1. Deploy the history service with per-account ownership first. Check that the internal service echoes the authenticated owner header. Verify foreign chat IDs return 404. Retain the ownership schema during recovery.
+2. Provide `AUTH_DATABASE_URL` for a dedicated private PostgreSQL database, `AUTH_OWNER_EMAIL`, `AUTH_OWNER_NAME` and an Argon2id `AUTH_OWNER_PASSWORD_HASH` to bootstrap the owner. The password hash is only used on first creation. These go in server-side configuration. The service fails closed if it cannot load the account database.
+3. Deploy the bridge with a secure HTTPS origin. Only the health, static and sign-in surfaces are public. The session cookie is Secure, HttpOnly and host-only. Sessions expire after 12 hours. Signing out revokes the current session. A password change revokes prior sessions. Never roll back to the unauthenticated workspace after enabling accounts.
+4. To enable Google Identity Services, register a web client with the exact authorised origin, then set the public `GOOGLE_CLIENT_ID` in the server configuration and restart the bridge. No Google client secret is needed for this identity flow. The backend verifies the ID token and binds the subject to a pre-provisioned Gmail or Workspace identity. Google sign-in grants no Calendar access.
+5. The owner retains the original history, provider connections and training controls. Other accounts can manage private chats and summarise their own meeting notes. The bridge never falls back to the owner’s providers for members. Verify both roles after updating.
+
 ## Using the workspace
 
 For a Jira comment, use `Comment on KAN-123: Ready for review.` with the actual issue key and text. The server extracts one key and the comment after the colon from your request. Check the preview and confirm once. Ambiguous targets and keys outside the configured project are rejected. Debug mode keeps the original prediction for comparison when it differs from the proposed action.
 
-Use the profile button to set a display name for this browser. Everyone with network access to this instance shares the chat history. Use the sidebar to search by title, rename a chat or confirm its deletion. Use Cmd/Ctrl + K for search and Shift + Enter for a line break.
+Use your initials to open account settings, change your password or sign out. The owner can add members. Each account sees only its own history. Use the sidebar to search by title, rename a chat or confirm its deletion. Use Cmd/Ctrl + K for search and Shift + Enter for a line break.
 
 Select a suggestion to preview a read-only query. Sending it unchanged uses the provider directly and saves a snapshot with source links. Editing the text switches to the normal intent, mapping, API and summarisation pipeline. Review the search filters if the results differ from what you expected. Free-text requests can be misclassified. Check the proposed target and details before confirming an external write. A pending action expires after five minutes or on server restart. If a response is interrupted, check the provider before retrying.
 

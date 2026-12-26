@@ -189,6 +189,7 @@ async function request(path: string, method: string, data?: Data, signal?: Abort
   } catch {
     throw new Error('Could not reach the workspace. Check your connection.')
   }
+  if (response.status === 401) window.dispatchEvent(new Event('workspace:unauthorized'))
   if (!response.ok) {
     const error: unknown = await response.json().catch(() => null)
     if (object(error) && typeof error.detail === 'string' && error.detail.trim()) {

@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 import config
 import requests
 from requests.auth import HTTPBasicAuth
 from services.http import require_success
+
+
+# Set in an async dependency before handing off to the route or stream worker.
+# No default identity exists in the frontend.
+history_owner: ContextVar[str] = ContextVar("history_owner")
+
+
+def require_scoped(response: requests.Response) -> None:
+    require_success(response)
+    if response.headers.get("X-Workspace-Owner") != history_owner.get():
+        raise requests.RequestException("History service did not confirm the requested scope")
 
 
 class HistoryClient:
@@ -37,31 +49,34 @@ class HistoryClient:
         resp = requests.post(
             self._url("/chats"),
             json=payload or {},
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()
 
     def list_chats(self) -> List[Dict[str, Any]]:
         resp = requests.get(
             self._url("/chats"),
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()
 
     def get_chat(self, chat_id: int) -> Dict[str, Any]:
         resp = requests.get(
             self._url(f"/chats/{chat_id}"),
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()
 
     def update_chat_name(self, chat_id: int, name: str) -> Dict[str, Any]:
@@ -69,30 +84,33 @@ class HistoryClient:
         resp = requests.patch(
             self._url(f"/chats/{chat_id}"),
             json=payload,
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()
 
     def delete_chat(self, chat_id: int) -> None:
         resp = requests.delete(
             self._url(f"/chats/{chat_id}"),
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
 
     def list_messages(self, chat_id: int) -> List[Dict[str, Any]]:
         resp = requests.get(
             self._url(f"/chats/{chat_id}/messages"),
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()
 
     def create_message(
@@ -108,9 +126,10 @@ class HistoryClient:
         resp = requests.post(
             self._url(f"/chats/{chat_id}/messages"),
             json=payload,
+            headers={"X-Workspace-Owner": history_owner.get()},
             auth=self.auth,
             allow_redirects=False,
             timeout=self.timeout,
         )
-        require_success(resp)
+        require_scoped(resp)
         return resp.json()

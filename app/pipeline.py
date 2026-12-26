@@ -424,3 +424,35 @@ def execute(turn: Turn):
         if write:
             message += " The provider may already have applied this change. Check before retrying."
         yield fail(turn.chat_id, stage, message)
+
+def private_notes(chat_id: int, prompt: str):
+    """Member chats can summarize their own notes without any provider access."""
+    try:
+        history.create_message(chat_id, role="user", content=prompt, meta={"type": "user"})
+    except SERVICE_ERRORS:
+        yield line({"type": "error", "message": "Could not save your notes."})
+        return
+    yield status("llm")
+    start = monotonic()
+    payload = {
+        "input": {
+            "prompt": "Summarize these meeting notes. Preserve names, decisions and action items.",
+            "ref_date": datetime.now(timezone.utc).isoformat(),
+            "intent": "meeting_notes",
+            "errors": {"bert": None, "mapper": None, "api": None},
+            "api": {"response": {"notes": prompt}, "endpoint": "local_notes", "status_code": 200},
+        },
+        "output": "",
+    }
+    try:
+        text = []
+        for chunk in clean_chunks(llm.stream_summarization(payload)):
+            if chunk:
+                text.append(chunk)
+                yield line({"type": "delta", "text": chunk})
+        summary = "".join(text).strip()
+        if not summary:
+            raise ValueError("Empty summary")
+        yield finish(chat_id, summary, {"llm": {"latency_seconds": monotonic() - start}})
+    except SERVICE_ERRORS:
+        yield fail(chat_id, "llm", "The model could not finish summarizing these notes.")

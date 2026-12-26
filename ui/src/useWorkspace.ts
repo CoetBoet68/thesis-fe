@@ -38,14 +38,14 @@ function recent(chat: Chat) {
 
 // One controller per hook. Guards read the current state synchronously, including
 // two clicks in the same render and callbacks captured before a chat switch.
-function createWorkspace() {
+function createWorkspace(connected = true) {
   let state: State = {
     ...blank,
     chats: [],
     loadingChats: true,
     busy: false,
     overview: { jira: null, github: null, calendar: null },
-    loadingOverview: true,
+    loadingOverview: connected,
     overviewError: null,
   }
   const listeners = new Set<() => void>()
@@ -282,7 +282,7 @@ function createWorkspace() {
     queueMicrotask(() => {
       if (active) {
         void loadChats()
-        void refreshOverview()
+        if (connected) void refreshOverview()
       }
     })
     return () => {
@@ -316,8 +316,8 @@ function createWorkspace() {
   }
 }
 
-export function useWorkspace() {
-  const [workspace] = useState(createWorkspace)
+export function useWorkspace(connected = true) {
+  const [workspace] = useState(() => createWorkspace(connected))
   const state = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
   useEffect(workspace.start, [workspace])
   return { ...state, error: state.error ?? state.overviewError, ...workspace.actions }

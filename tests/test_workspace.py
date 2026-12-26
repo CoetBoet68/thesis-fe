@@ -29,6 +29,7 @@ with (
     ),
     patch("dotenv.load_dotenv"),
 ):
+    import auth
     import main
     import pipeline
     from services.api_client import READ_ENDPOINTS, WRITE_ENDPOINTS
@@ -49,6 +50,11 @@ def response(payload, status=200):
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("auth.init_auth"))
+        self.user = auth.User(id=auth.OWNER_ID, email="owner@example.test", name="Owner",
+                              is_owner=True, has_password=True)
+        main.app.dependency_overrides[auth.require_user] = lambda: self.user
+        self.addCleanup(main.app.dependency_overrides.clear)
         self.client = self.enterContext(TestClient(main.app, base_url="http://localhost:8501"))
         self.enterContext(patch("requests.sessions.Session.request", side_effect=self.service))
         self.enterContext(patch.object(pipeline, "pending", pipeline.Confirmations()))
@@ -69,13 +75,19 @@ class WorkspaceTests(unittest.TestCase):
             raise requests.Timeout("private downstream details fake-secret")
         if path == self.redirect:
             return response({"error": "private downstream details fake-secret"}, 302)
-        if path in {"/chats", "/chats/1"}:
+        def scoped(data):
+            self.assertEqual(kwargs["headers"]["X-Workspace-Owner"], self.user.id)
+            r = response(data)
+            r.headers["X-Workspace-Owner"] = self.user.id
+            return r
+
+        if path in {"/chats", "/chats/1", "/chats/2"}:
             chat = {"id": 1, "name": (payload or {}).get("name", "Demo")}
-            return response([chat] if method.lower() == "get" else chat)
+            return scoped([chat] if method.lower() == "get" and path == "/chats" else chat)
         if path == "/chats/1/messages":
             if payload:
                 self.messages.append(payload)
-            return response(payload or self.messages)
+            return scoped(payload or self.messages)
         if path == "/training-examples":
             self.training.append(payload)
             return response({"id": 18, "token": "fake-secret"}, 201)
@@ -443,3 +455,34 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(events[-1]["message"]["content"], expected)
         self.assertEqual(self.messages[-1]["content"], expected)
         self.assertEqual("".join(e["text"] for e in events if e["type"] == "delta"), expected)
+
+    def test_workspace_requires_authentication(self):
+        main.app.dependency_overrides.clear()
+        self.enterContext(patch.object(auth, "_dsn", "configured-no-cookie"))
+        for path in ["chats", "chats/1/messages", "overview"]:
+            self.assertEqual(self.client.get("/api/" + path).status_code, 401)
+        self.assertEqual(self.client.post("/api/chats/1/ask", json={"prompt": "Hello"}).status_code, 401)
+        self.assertFalse(self.api_calls or self.messages)
+
+    def test_member_has_scoped_history_and_local_summaries_only(self):
+        self.user = self.user.model_copy(update={"id": "77895253-ecc2-4c36-9cf7-18e56b6b9956", "is_owner": False})
+        self.assertEqual(self.client.get("/api/overview").status_code, 403)
+        forged = {"X-Workspace-Owner": auth.OWNER_ID}
+        self.assertEqual(self.client.get("/api/chats", headers=forged).status_code, 200)
+        for route, payload in (
+            ("chats/1/ask", {"prompt":"meetings", "shortcut":"calendar"}),
+            ("chats/1/confirm", {"approve":True, "token":"copied"}),
+            ("training/bert", {"prompt":"a", "label":"test"}),
+            ("training/mapper", {}),
+        ):
+            self.assertEqual(self.client.post("/api/"+route, json=payload, headers=forged).status_code, 403)
+        answer = self.stream(prompt="Release review notes")
+        self.assertEqual(answer[-1]["type"], "done")
+        self.assertFalse(self.api_calls or self.training)
+        self.assertEqual([m["role"] for m in self.messages], ["user", "assistant"])
+
+    def test_unscoped_history_server_cannot_supply_data_or_receive_writes(self):
+        with patch("requests.sessions.Session.request", return_value=response([])) as transport:
+            self.assertEqual(self.client.get("/api/chats").status_code, 502)
+            self.assertEqual(self.client.post("/api/chats", json={"name":"Test"}).status_code, 502)
+            self.assertTrue(all(c.kwargs["method"].lower() == "get" for c in transport.call_args_list))
