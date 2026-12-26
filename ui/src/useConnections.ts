@@ -89,11 +89,21 @@ function notifyTabs() {
   }
 }
 
+const callbackErrors = {
+  error: 'Authorization was cancelled or failed. Try connecting again.',
+  expired: 'Your session or connection selection changed. Start again from this tab.',
+  provider: 'The provider could not verify the connection. Check the permissions and try again.',
+  unavailable: 'The account service is temporarily unavailable. Try again later.',
+} as const
+
 function callback() {
   const params = new URLSearchParams(location.search)
   const source = params.get('connection') as Source
   const result = params.get('result')
-  return sources.includes(source) && (result === 'success' || result === 'error') ? { source, result } : null
+  if (!sources.includes(source) || !result) return null
+  if (result === 'success') return { source, result, error: null }
+  if (!Object.hasOwn(callbackErrors, result)) return null
+  return { source, result, error: callbackErrors[result as keyof typeof callbackErrors] }
 }
 
 type Notice = { error: boolean; message: string }
@@ -106,11 +116,8 @@ export function useConnections(user: User) {
   const [notice, setNotice] = useState<Notice | null>(
     () =>
       returned && {
-        error: returned.result === 'error',
-        message:
-          returned.result === 'error'
-            ? 'Authorization was cancelled or failed. Try connecting again.'
-            : providers[returned.source] + ' account linked. Check the selection below.',
+        error: !!returned.error,
+        message: returned.error ?? providers[returned.source] + ' account linked. Check the selection below.',
       },
   )
   const read = useRef<AbortController | null>(null)
