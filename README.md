@@ -56,6 +56,8 @@ The [Dockerfile](Dockerfile) builds static assets with Node and starts one non-r
 
 ## Using the workspace
 
+For a Jira comment, use `Comment on KAN-123: Ready for review.` with the actual issue key and text. The server extracts one key and the comment after the colon from your request. Check the preview and confirm once. Ambiguous targets and keys outside the configured project are rejected. Debug mode keeps the original prediction for comparison when it differs from the proposed action.
+
 Use the profile button to set a display name for this browser. Everyone with network access to this instance shares the chat history. Use the sidebar to search by title, rename a chat or confirm its deletion. Use Cmd/Ctrl + K for search and Shift + Enter for a line break.
 
 Select a suggestion to preview a read-only query. Sending it unchanged uses the provider directly and saves a snapshot with source links. Editing the text switches to the normal intent, mapping, API and summarisation pipeline. Review the search filters if the results differ from what you expected. Free-text requests can be misclassified. Check the proposed target and details before confirming an external write. A pending action expires after five minutes or on server restart. If a response is interrupted, check the provider before retrying.
