@@ -315,6 +315,13 @@ _END_TOKEN = r"(?:</?\|assistant\|?>|<\|(?:im_end|endoftext|eot_id)\|>|</s>)"
 # Keep a partial token at the end of one packet until the next packet arrives.
 _TRAILING_MARKERS = re.compile(rf"(?:{_END_TOKEN}\s*)+(?:<[^<>]{{0,30}})?\Z|<[^<>]{{0,30}}\Z", re.I)
 _COMPLETE_MARKERS = re.compile(rf"(?:{_END_TOKEN}\s*)+\Z", re.I)
+_ASSISTANT_MARKER = "</|assistant|>"
+
+
+def _truncated_marker(tail):
+    # The model can stop at its token cap in the middle of a delimiter.
+    final = tail[tail.rfind("<"):].strip().lower()
+    return final.startswith("</|") and _ASSISTANT_MARKER.startswith(final)
 
 
 def clean_chunks(chunks):
@@ -326,8 +333,19 @@ def clean_chunks(chunks):
         if cut:
             yield combined[:cut]
         tail = combined[cut:]
-    if tail and not _COMPLETE_MARKERS.fullmatch(tail):
+    if tail and not _COMPLETE_MARKERS.fullmatch(tail) and not _truncated_marker(tail):
         yield tail
+
+
+def display_messages(rows):
+    """Apply the same output formatting to older replies without updating the database."""
+    for row in rows:
+        if row.get("role") == "assistant" and isinstance(row.get("content"), str):
+            source = row["content"]
+            clean = "".join(clean_chunks([source]))
+            if clean != source:
+                row = {**row, "content": clean.rstrip()}
+        yield row
 
 
 def execute(turn: Turn):
