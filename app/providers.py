@@ -6,6 +6,7 @@ Raw provider errors, codes, tokens and request bodies stay out of responses.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import time
@@ -13,6 +14,9 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import requests
+
+
+_logger = logging.getLogger("uvicorn.error")
 
 
 class ProviderError(Exception):
@@ -72,6 +76,10 @@ def authorization_url(provider, redirect_uri, state, code_challenge):
 
 
 def _request(method, url, *, bearer=None, empty=False, **kwargs):
+    # Report only a fixed operation and status. Never log the full URL, response,
+    # account identifiers, tokens or exception messages from the HTTP client.
+    operation = ("token" if url in _TOKEN.values() else "sites" if url.endswith("/accessible-resources")
+                 else "identity" if url.endswith(("/myself", "/userinfo", "/user")) else "resource")
     headers = {"Accept": "application/json"}
     if bearer:
         headers["Authorization"] = "Bearer " + bearer
@@ -88,8 +96,15 @@ def _request(method, url, *, bearer=None, empty=False, **kwargs):
             except ValueError:
                 payload = None
     except requests.RequestException:
+        _logger.warning("OAuth %s transport failure", operation)
         raise ProviderError("Could not reach the provider. Please try again.") from None
     error = payload.get("error") if isinstance(payload, dict) else None
+    if response.status_code != 200 or error:
+        category = error if isinstance(error, str) and error in (
+            "invalid_grant", "invalid_client", "bad_verification_code", "invalid_request",
+            "access_denied", "invalid_scope", "incorrect_client_credentials", "unauthorized_client"
+        ) else "rejected"
+        _logger.warning("OAuth %s status=%d reason=%s", operation, response.status_code, category)
     if (response.status_code == 401 and bearer) or error in (
         "invalid_grant", "bad_refresh_token", "expired_token", "invalid_refresh_token"
     ):
@@ -125,6 +140,10 @@ def _tokens(provider, data, old=None):
     cid, secret = _client(provider)
     data.update(client_id=cid, client_secret=secret)
     result = _object(_request("POST", _TOKEN[provider], **({"json": data} if provider == "jira" else {"data": data})))
+    if any(not result.get(k) for k in ("access_token", "expires_in")) or (not old and not result.get("refresh_token")):
+        _logger.warning("OAuth %s incomplete token response access=%s expiry=%s refresh=%s",
+                        provider, bool(result.get("access_token")), bool(result.get("expires_in")),
+                        bool(result.get("refresh_token")))
     access = _text(result.get("access_token"), 12288)
     if not re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", access):
         raise ProviderError(_BAD)
@@ -147,16 +166,23 @@ def _tokens(provider, data, old=None):
 
 def _sites(token):
     rows = _rows(_request("GET", _AT + "/oauth/token/accessible-resources", bearer=token))
+    eligible = 0
+    valid_sites = 0
     for site in rows:
         try:
             cloud = str(UUID(str(site.get("id"))))
         except ValueError:
             continue
-        if not re.fullmatch(r"https://[a-zA-Z0-9-]+\.atlassian\.net", str(site.get("url"))):
+        url = str(site.get("url")).removesuffix("/")
+        if not re.fullmatch(r"https://[a-zA-Z0-9-]+\.atlassian\.net", url):
             continue
+        valid_sites += 1
         scopes = site.get("scopes")
         if isinstance(scopes, list) and all(s in scopes for s in _JIRA_SCOPES):
-            yield cloud, site["url"]
+            eligible += 1
+            yield cloud, url
+    if not eligible:
+        _logger.warning("OAuth Jira no eligible sites returned=%d valid=%d", len(rows), valid_sites)
 
 
 def exchange(provider, redirect_uri, code, code_verifier):
@@ -164,6 +190,7 @@ def exchange(provider, redirect_uri, code, code_verifier):
     if provider != "jira":
         data["code_verifier"] = code_verifier
     result = _tokens(provider, data)
+    _logger.info("OAuth %s token exchanged, checking provider identity", provider)
     token = result["access_token"]
     if provider == "github":
         profile = _object(_request("GET", _GH + "/user", bearer=token))
@@ -181,7 +208,9 @@ def exchange(provider, redirect_uri, code, code_verifier):
         if profile.get("email_verified") is not True:
             raise ProviderError("Use a verified Google account.")
         subject, label = profile.get("sub"), profile.get("email")
-    return {**result, "subject": _text(subject, 255), "label": _text(label, 320)}
+    credentials = {**result, "subject": _text(subject, 255), "label": _text(label, 320)}
+    _logger.info("OAuth %s provider identity verified", provider)
+    return credentials
 
 
 def refresh(provider, credentials):

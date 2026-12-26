@@ -93,6 +93,19 @@ class ProviderTests(unittest.TestCase):
     def exchange(self, name):
         return providers.exchange(name, REDIRECT + name, "private-code", "private-verifier")
 
+    def test_normalizes_jira_site_root_without_accepting_untrusted_paths(self):
+        self.pending.append(reply([{**SITE, "url": SITE["url"] + "/"},
+                                   {**SITE, "url": SITE["url"] + "/subpath"}]))
+        sites = list(providers._sites("private-access"))
+        self.assertEqual(sites, [(SITE["id"], SITE["url"])])
+
+    def test_diagnostics_never_log_credentials_or_raw_provider_errors(self):
+        self.pending.append(reply({"error": "private-response", "description": "private-description"}, 400))
+        with self.assertLogs("uvicorn.error", level="WARNING") as captured, self.assertRaises(providers.ProviderError):
+            self.exchange("jira")
+        self.assertIn("OAuth token status=400 reason=rejected", str(captured.output))
+        self.assertNotIn("private-", str(captured.output))
+
     def test_authorization_urls_include_state_scopes_and_supported_pkce(self):
         for name, prefix in ENV.items():
             with self.subTest(provider=name):

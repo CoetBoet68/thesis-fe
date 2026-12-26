@@ -603,3 +603,14 @@ it('requires a new grant for an expired connection and explains service-specific
   expect(screen.getByText(/revocation of this app’s Calendar access/)).toBeTruthy()
   expect(changes()).toHaveLength(0)
 })
+
+it.each([
+  ['expired', /session or connection selection changed/],
+  ['provider', /provider could not verify/],
+  ['unavailable', /account service is temporarily unavailable/],
+] as const)('shows a fixed, safe failure reason for %s callbacks', async (reason, message) => {
+  history.replaceState(null, '', '/?connection=jira&result=' + reason)
+  await workspace({ 'GET /api/connections': () => linked() }, false)
+  expect(await screen.findByText(message)).toBeTruthy()
+  expect(location.search).toBe('')
+})

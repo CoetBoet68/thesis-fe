@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import math
+import logging
 import os
 import re
 import secrets
@@ -162,6 +163,9 @@ def callback(provider: Provider, request: Request):
                 body: JSON.stringify({{state: params.get("state"), code: params.get("code")}})
             }});
             if (response.ok) result = "success";
+            else if ([401, 409].includes(response.status)) result = "expired";
+            else if (response.status === 502) result = "provider";
+            else if (response.status === 503) result = "unavailable";
         }}
     }} finally {{
         location.replace("/?connection={provider}&result=" + result);
@@ -204,6 +208,7 @@ def finish(provider: Provider, body: Finish, request: Request, user: CurrentUser
                 provider, store.redirect_uri(provider), body.code.get_secret_value(), verifier
             )
         except providers.ProviderError as exc:
+            logging.getLogger("uvicorn.error").warning("OAuth %s exchange failed", provider)
             raise HTTPException(502, str(exc)) from None
         _validate(credentials)
         # A session may expire or be revoked while the provider request is in flight.
@@ -214,6 +219,7 @@ def finish(provider: Provider, body: Finish, request: Request, user: CurrentUser
         ).fetchone():
             raise HTTPException(401, "Please sign in again.")
         store.save_connection(db, user.id, provider, credentials)
+    logging.getLogger("uvicorn.error").info("OAuth %s connection saved", provider)
     return Response(status_code=204)
 
 
