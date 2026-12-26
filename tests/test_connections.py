@@ -39,7 +39,8 @@ TOKEN = {
     "label": "Personal",
     "expires_at": 1000,
 }
-TARGET = {"id": "test-id", "label": "Test project", "private": "provider-only"}
+TARGET = {"id": "installation:7:tester", "label": "tester · All repositories", "private": "provider-only",
+          "owner": "tester", "installation_id": "7"}
 
 
 class CallbackTests(unittest.TestCase):
@@ -283,6 +284,27 @@ class ConnectionTests(unittest.TestCase):
         grant = self.start(self.owner)
         self.owner.post("/api/auth/logout", json={})
         self.assertEqual(self.sign_in(test_auth.OWNER).post(finish, json=grant).status_code, 409)
+
+    def test_legacy_repository_selection_requires_new_explicit_installation_selection(self):
+        cid = self.link(self.owner)
+        revision = self.select(self.owner, cid)
+        legacy = {"id": "7:99:tester/old", "owner": "tester", "repo": "old", "label": "tester/old"}
+        with psycopg.connect(self.dsn) as db:
+            db.execute(
+                "UPDATE oauth_selections SET target=%s, target_id=%s, target_label=%s WHERE connection_id=%s",
+                (store.seal(legacy, "target", auth.OWNER_ID, "github", cid), legacy["id"], legacy["label"], cid),
+            )
+        (row,) = self.accounts(self.owner)
+        self.assertFalse(row["active"])
+        self.assertIsNone(row["target"])
+        self.assertFalse(row["reconnect"])
+        with self.assertRaises(HTTPException) as stale:
+            connections.get_active(auth.OWNER_ID, "github", revision)
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(self.change(self.owner, cid + "/select", {"target_id": legacy["id"]}).status_code, 422)
+        revision = self.select(self.owner, cid)
+        self.assertTrue(self.accounts(self.owner)[0]["active"])
+        self.assertEqual(connections.get_active(auth.OWNER_ID, "github", revision)["target"], TARGET)
 
     def test_owner_selection_and_unlink_never_silently_restore_legacy(self):
         self.assertEqual(self.snapshot(self.owner)["revision"], "initial")

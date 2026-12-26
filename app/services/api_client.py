@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import auth
 import connections
+import providers
 import requests
 from config import PROVIDER_API_ORIGIN, settings
 from fastapi import HTTPException
@@ -40,7 +41,7 @@ WRITE_ENDPOINTS = frozenset(
     }
 )
 _TARGET_FIELDS = {
-    "github": ("owner", "repo"),
+    "github": ("owner", "installation_id"),
     "jira": ("cloud_id", "project"),
     "calendar": ("calendar_id",),
 }
@@ -109,9 +110,16 @@ def jira_project() -> str:
     return target_for("jira")["project"].upper()
 
 
-def destination(endpoint: str) -> str:
+def destination(endpoint: str, body: dict) -> str:
     account = provider_scope.get().accounts[_provider(endpoint)]
-    return f"{account['label']} · {account['target']['label']}"
+    label = f"{account['label']} · {account['target']['label']}"
+    if endpoint == "/github/pulls/comments:create":
+        label += f" · {body['owner']}/{body['repo']}#{body['pull_number']}"
+    return label
+
+
+def valid_repo(name) -> bool:
+    return isinstance(name, str) and name not in (".", "..") and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name))
 
 
 def _tls_files_present() -> bool:
@@ -163,11 +171,19 @@ class ApiClient:
                         normalized[key] = when.replace(tzinfo=zone).isoformat()
 
         if endpoint.startswith("/github/"):
+            if not providers.github_installation(target.get("id"), target):
+                raise Unavailable("Choose a GitHub account or organization in Connections.")
             owner = target["owner"]
-            if not owner:
-                raise Unavailable("Select a GitHub repository in Connections.")
+            requested = normalized.get("owner", owner)
+            if not isinstance(requested, str) or requested.lower() != owner.lower():
+                raise Unavailable("Use a repository under the selected GitHub account or organization.")
             normalized["owner"] = owner
-            normalized["repo"] = target["repo"]
+            if "repo" in normalized and not valid_repo(normalized["repo"]):
+                raise Unavailable("Specify a valid GitHub repository name.")
+            if endpoint != "/github/pulls:list":
+                number = normalized.get("pull_number")
+                if "repo" not in normalized or type(number) is not int or number < 1:
+                    raise Unavailable("Include the repository and pull request number, for example repo#5.")
 
         if endpoint.startswith("/jira/"):
             project = target["project"]

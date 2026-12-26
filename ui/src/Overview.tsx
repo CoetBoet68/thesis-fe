@@ -81,7 +81,7 @@ function Issue({ item, jira }: { item: OverviewItem; jira: boolean }) {
       ) : (
         <GitPullRequest size={17} color="#14865b" />
       )}
-      <span className="issue-name">
+      <span className={jira ? 'issue-name' : 'issue-name pull-request-name'}>
         <b>{item.id}</b>
         <span>{item.title}</span>
       </span>
@@ -160,7 +160,7 @@ function Feed({ name, w, available, settings }: { name: Source; w: Workspace } &
           ? 'No events in the next seven days.'
           : name === 'jira'
             ? 'No recent Jira tasks.'
-            : 'No open pull requests.'}
+            : 'No open pull requests across accessible repositories.'}
       </div>
     )
   if (name === 'calendar') return <Agenda items={items} />

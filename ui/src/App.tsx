@@ -28,7 +28,7 @@ type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'account'; source
 type Editor = RefObject<HTMLTextAreaElement | null>
 const examples = {
   jira: ['Jira issues', 'Show me the latest issues in my selected Jira project.'],
-  github: ['Pull requests', 'List open pull requests in my selected repository.'],
+  github: ['Pull requests', 'List open pull requests across all accessible repositories in my GitHub space.'],
   calendar: ['My schedule', 'What meetings do I have in the next 7 days?'],
 }
 

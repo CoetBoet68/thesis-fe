@@ -276,10 +276,16 @@ it('distinguishes empty feeds from unavailable feeds and restores results on ret
     jira: [{ id: 'WEB-8', title: 'Review scope', status: 'Open', url: null }],
     github: [
       {
-        id: 'frontend#1',
+        id: 'example/frontend#1',
         title: 'Review UI',
         status: 'open',
         url: 'https://github.com/example/frontend/pull/1',
+      },
+      {
+        id: 'example/backend#1',
+        title: 'Review API',
+        status: 'open',
+        url: 'https://github.com/example/backend/pull/1',
       },
     ],
     calendar: [{ id: 'event', title: 'Writing day', status: 'confirmed', url: null, start: '2026-03-04' }],
@@ -287,6 +293,9 @@ it('distinguishes empty feeds from unavailable feeds and restores results on ret
   await user.click(button('Refresh'))
   const link = await screen.findByRole('link', { name: /frontend#1.*Review UI/ })
   expect(link.getAttribute('href')).toBe(data.github![0].url)
+  expect(screen.getByRole('link', { name: /backend#1.*Review API/ }).getAttribute('href')).toBe(
+    data.github![1].url,
+  )
   expect(screen.getByText('All day')).toBeTruthy()
   await user.click(feed.getByRole('button', { name: /Jira issues/ }))
   expect(screen.getByText('WEB-8')).toBeTruthy()
@@ -321,6 +330,7 @@ it.each([
   })
   await user.click(button('Suggest ' + name))
   const prompt = message().value
+  if (shortcut === 'github') expect(prompt).toContain('across all accessible repositories')
   expect(changes()).toEqual([])
   await user.click(button('Send message'))
   await screen.findByText('Live results at the time of this request')
@@ -353,7 +363,7 @@ const first = {
   id: 'a',
   label: 'Work',
   active: true,
-  target: { id: 'r1', label: 'team/core' },
+  target: { id: 'org-install', label: 'team · All repositories' },
   reconnect: false,
 }
 const second = { id: 'b', label: 'Personal', active: false, target: null, reconnect: false }
@@ -380,17 +390,23 @@ const revisions = (requests: { route: string; headers: Headers }[], route: strin
     .filter((request) => request.route === route)
     .map((request) => request.headers.get('X-Connections-Revision'))
 
-it('links a member target, refreshes choices and changes only the active service', async () => {
+it('refreshes GitHub installations and selects a space without a repository picker', async () => {
   let discover = 0
   const { user, changes, requests } = await workspace(
     {
       'GET /api/connections': () => linked(),
       'POST /api/connections/github/b/targets': () =>
-        Response.json({ targets: ++discover === 1 ? [] : [{ id: 'r2', label: 'mine/notes' }] }),
+        Response.json({
+          targets: ++discover === 1 ? [] : [{ id: 'member-install', label: 'mine · Selected repositories' }],
+        }),
       'POST /api/connections/github/b/select': () =>
         linked('r2', [
           { ...first, active: false, target: null },
-          { ...second, active: true, target: { id: 'r2', label: 'mine/notes' } },
+          {
+            ...second,
+            active: true,
+            target: { id: 'member-install', label: 'mine · Selected repositories' },
+          },
         ]),
     },
     false,
@@ -404,23 +420,29 @@ it('links a member target, refreshes choices and changes only the active service
     'https://github.com/apps/it-assistant/installations/new',
   )
   expect(row('Work').getByText('Active')).toBeTruthy()
-  await user.click(row('Personal').getByText('Choose repository'))
-  expect(await screen.findByText(/No repositories available/)).toBeTruthy()
+  expect(row('Work').getByText('team · All repositories')).toBeTruthy()
+  expect(screen.getByText(/every repository you and the app can access/)).toBeTruthy()
+  expect(screen.getByText(/Comment on owner\/repo#5/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /(?:choose|change|use) repository/i })).toBeNull()
+  await user.click(row('Personal').getByText('Choose GitHub space'))
+  expect(await screen.findByText(/No GitHub spaces found/)).toBeTruthy()
   await user.click(button('Refresh list'))
-  await user.selectOptions(await screen.findByRole('combobox'), 'r2')
-  await user.click(button('Use repository'))
+  const picker = await screen.findByRole('combobox', { name: 'GitHub space' })
+  expect(within(picker).getByRole('option', { name: 'mine · Selected repositories' })).toBeTruthy()
+  await user.selectOptions(picker, 'member-install')
+  await user.click(button('Use GitHub space'))
   await waitFor(() => expect(row('Personal').getByText('Active')).toBeTruthy())
   expect(row('Work').queryByText('Active')).toBeNull()
   expect(changes()).toEqual([
     { route: 'POST /api/connections/github/b/targets', body: {} },
     { route: 'POST /api/connections/github/b/targets', body: {} },
-    { route: 'POST /api/connections/github/b/select', body: { target_id: 'r2' } },
+    { route: 'POST /api/connections/github/b/select', body: { target_id: 'member-install' } },
   ])
   expect(requests.every((item) => item.headers.get('X-Workspace-User') === '123')).toBe(true)
   expect(revisions(requests, 'GET /api/overview')).toEqual(['r1', 'r2'])
   expect(revisions(requests, 'POST /api/connections/github/b/select')).toEqual(['r1'])
   await user.click(button('Close dialog'))
-  expect(screen.getByText('mine/notes')).toBeTruthy()
+  expect(screen.getByText('mine · Selected repositories')).toBeTruthy()
 })
 
 it('requires confirmation to disconnect, clears the overview and preserves the active chat', async () => {
@@ -466,7 +488,7 @@ it('rejects stale drafts after another tab switches and scopes the next ask to t
   await screen.findByText('Send a message to get started.')
   await user.type(message(), 'private draft')
   await user.click(screen.getByTitle('GitHub connections'))
-  expect(row('Work').getByText('Change repository').hasAttribute('disabled')).toBe(true)
+  expect(row('Work').getByText('Change GitHub space').hasAttribute('disabled')).toBe(true)
   expect(screen.getByText(/clear your draft/)).toBeTruthy()
   await user.click(button('Close dialog'))
   rev = 'r2'
@@ -491,16 +513,22 @@ it('drops pending approval on another tab’s revision change without sending it
           type: 'confirm',
           token: 'sample',
           endpoint: '/github/pulls/comments:create',
-          destination: 'Work · team/core',
-          body: { comment: 'OK' },
+          destination: 'Work · team · All repositories',
+          body: { owner: 'team', repo: 'core', pull_number: 5, body: 'OK' },
         }),
     },
     false,
   )
   await user.click(button('Sprint planning'))
   await screen.findByText('Send a message to get started.')
-  await user.type(message(), 'Comment{Enter}')
-  await screen.findByText('Work · team/core')
+  await user.type(message(), 'Comment on team/core#5: OK{Enter}')
+  await screen.findByText('Work · team · All repositories')
+  const preview = within(screen.getByRole('region', { name: 'Review action' }))
+  expect(preview.getByRole('link', { name: 'team/core#5' }).getAttribute('href')).toBe(
+    'https://github.com/team/core/pull/5',
+  )
+  expect(preview.getByText('OK')).toBeTruthy()
+  expect(button('Confirm and send').hasAttribute('disabled')).toBe(false)
   rev = 'r2'
   act(() => {
     window.dispatchEvent(new Event('focus'))
@@ -522,7 +550,7 @@ it('recovers once from a 409 and never retries a provider mutation automatically
     false,
   )
   await user.click(screen.getByTitle('GitHub connections'))
-  await user.click(button('Change repository'))
+  await user.click(button('Change GitHub space'))
   await screen.findByText(/Review the current selection/)
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Work' })).toBeNull())
   expect(changes()).toHaveLength(1)
@@ -583,7 +611,7 @@ it.each([true, false])(
 )
 
 it('offers a switch only for a personal account with a concrete target', async () => {
-  const saved = { ...second, target: { id: 'r2', label: 'test/mobile' } }
+  const saved = { ...second, target: { id: 'member-install', label: 'test · Selected repositories' } }
   const { user, changes } = await workspace({
     'GET /api/connections': () => linked('r1', [first, saved]),
     'POST /api/connections/github/b/select': () =>
@@ -595,7 +623,9 @@ it('offers a switch only for a personal account with a concrete target', async (
   await user.click(screen.getByTitle('GitHub connections'))
   await user.click(row('Personal').getByText('Use account'))
   await waitFor(() => expect(row('Personal').getByText('Active')).toBeTruthy())
-  expect(changes()).toEqual([{ route: 'POST /api/connections/github/b/select', body: { target_id: 'r2' } }])
+  expect(changes()).toEqual([
+    { route: 'POST /api/connections/github/b/select', body: { target_id: 'member-install' } },
+  ])
 })
 
 it('requires a new grant for an expired connection and explains service-specific revocation', async () => {
@@ -637,4 +667,41 @@ it.each([
   await workspace({ 'GET /api/connections': () => linked() }, false)
   expect(await screen.findByText(message)).toBeTruthy()
   expect(location.search).toBe('')
+})
+
+it.each([
+  { owner: 'team', repo: 'core', body: 'Update' },
+  { owner: 'team', repo: '../other', pull_number: 1, body: 'Update' },
+  { owner: 'team', repo: 'core', pull_number: 0, body: 'Update' },
+])('requires an unambiguous GitHub destination before sending a comment', async (body) => {
+  const { user, changes } = await workspace(
+    {
+      'GET /api/connections': () => linked(),
+      'POST /api/chats/8/ask': () =>
+        stream({
+          type: 'confirm',
+          token: 'sample',
+          endpoint: '/github/pulls/comments:create',
+          destination: 'Work · team · All repositories',
+          body,
+        }),
+      'POST /api/chats/8/confirm': () =>
+        stream({ type: 'done', message: { role: 'assistant', content: 'Cancelled' } }),
+    },
+    false,
+  )
+  await user.click(button('Sprint planning'))
+  await screen.findByText('Send a message to get started.')
+  await user.type(message(), 'Comment on the PR{Enter}')
+  expect((await screen.findByRole('alert')).textContent).toContain('Cannot verify')
+  const approve = button('Confirm and send')
+  expect(approve.hasAttribute('disabled')).toBe(true)
+  await user.click(approve)
+  expect(changes()).toHaveLength(1)
+  await user.click(button('Cancel'))
+  await screen.findByText('Cancelled')
+  expect(changes().at(-1)).toEqual({
+    route: 'POST /api/chats/8/confirm',
+    body: { token: 'sample', approve: false },
+  })
 })

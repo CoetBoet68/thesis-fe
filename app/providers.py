@@ -235,32 +235,39 @@ def revoke(provider, credentials):
     return True
 
 
-def _github_pages(path, key, token):
+_INSTALLATION = re.compile(r"installation:([1-9][0-9]{0,19}):([A-Za-z0-9][A-Za-z0-9-]{0,38})")
+
+
+def github_installation(target_id, target=None):
+    """A legacy repository selection is never consent to a whole account."""
+    match = isinstance(target_id, str) and _INSTALLATION.fullmatch(target_id)
+    if not match:
+        return False
+    return target is None or (
+        target.get("id") == target_id and "repo" not in target
+        and (target.get("installation_id"), target.get("owner")) == match.groups()
+    )
+
+
+def _installations(token):
     for page in range(1, 21):
-        data = _object(_request("GET", _GH + path, bearer=token, params={"per_page": 100, "page": page}))
-        rows = _rows(data.get(key))
-        yield from rows
+        data = _object(_request("GET", _GH + "/user/installations", bearer=token,
+                                params={"per_page": 100, "page": page}))
+        rows = _rows(data.get("installations"))
+        for item in rows:
+            number, account = item.get("id"), item.get("account")
+            if item.get("suspended_at") is not None or type(number) is not int or not isinstance(account, dict):
+                continue
+            owner = account.get("login")
+            key = f"installation:{number}:{owner}"
+            if not isinstance(owner, str) or not github_installation(key):
+                continue
+            scope = "All" if item.get("repository_selection") == "all" else "Selected"
+            yield {"id": key, "owner": owner, "installation_id": str(number),
+                   "label": f"{owner} · {scope} repositories"}
         if len(rows) < 100:
             return
-    raise ProviderError("Too many results. Limit this installation to fewer repositories.")
-
-
-def _repositories(token):
-    for installation in _github_pages("/user/installations", "installations", token):
-        number = installation.get("id")
-        if type(number) is not int or number < 1 or installation.get("suspended_at"):
-            continue
-        path = f"/user/installations/{number}/repositories"
-        for repo in _github_pages(path, "repositories", token):
-            if type(repo.get("id")) is not int or repo["id"] < 1:
-                continue
-            owner = _text(_object(repo.get("owner")).get("login"), 39)
-            name = _text(repo.get("name"), 100)
-            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", owner)
-                    or not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in (".", "..") or repo.get("disabled")):
-                continue
-            yield {"id": f"{number}:{repo.get('id')}:{owner}/{name}", "label": f"{owner}/{name}",
-                   "owner": owner, "repo": name}
+    raise ProviderError("Too many GitHub installations to display.")
 
 
 def _projects(token):
@@ -306,5 +313,5 @@ def _calendars(token):
 
 
 def discover(provider, credentials):
-    fetch = {"github": _repositories, "jira": _projects, "calendar": _calendars}[provider]
+    fetch = {"github": _installations, "jira": _projects, "calendar": _calendars}[provider]
     return sorted(fetch(credentials["access_token"]), key=lambda item: item["label"].casefold())

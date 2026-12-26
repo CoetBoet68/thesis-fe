@@ -101,7 +101,8 @@ class ProviderTLS(unittest.TestCase):
         self.enterContext(patch.multiple(bridge, TLS_CA=self.ca, TLS_CLIENT=self.client))
         self.token = secrets.token_urlsafe(32)
         self.resolve = self.enterContext(patch.object(bridge, "_resolve", return_value={
-            "credentials": {"access_token": self.token}, "target": {"owner": "example", "repo": "repo"},
+            "credentials": {"access_token": self.token},
+            "target": {"id": "installation:7:example", "owner": "example", "installation_id": "7"},
         }))
         # No DNS resolution or outbound networking. Keep the original HTTPS URL
         # and SNI so the real Requests/urllib3 stack validates the service name.

@@ -81,6 +81,8 @@ def _snapshot(db, uid):
     ):
         selected = selections.get(row["provider"], {})
         active = selected.get("connection_id") == row["id"]
+        if active and row["provider"] == "github":
+            active = providers.github_installation(selected.get("target_id"))
         target = {"id": selected["target_id"], "label": selected["target_label"]} if active else None
         accounts[row["provider"]].append(
             {
@@ -242,7 +244,7 @@ def _credentials(uid, provider, revision, connection_id=None):
         target = None
         if connection_id is None:
             current = db.execute(
-                """SELECT connection_id, target FROM oauth_selections
+                """SELECT connection_id, target, target_id FROM oauth_selections
                    WHERE account_id=%s AND provider=%s""",
                 (uid, provider),
             ).fetchone()
@@ -250,6 +252,8 @@ def _credentials(uid, provider, revision, connection_id=None):
                 return None
             connection_id = current["connection_id"]
             target = store.open_sealed(current["target"], "target", uid, provider, connection_id)
+            if provider == "github" and not providers.github_installation(current["target_id"], target):
+                raise HTTPException(409, "Choose a GitHub account or organization in Connections.")
 
         account = _account(db, uid, provider, connection_id)
         if account["reconnect"]:

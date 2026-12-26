@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from services import ApiClient
-from services.api_client import READ_ENDPOINTS, jira_project, provider_scope, target_for
+from services.api_client import READ_ENDPOINTS, jira_project, provider_scope, target_for, valid_repo
 
 
 def _link(value: str, host: str, prefix: str) -> str | None:
@@ -34,12 +34,15 @@ def _jira(issue: dict, base: str) -> dict:
     }
 
 
-def _github(pr: dict, owner: str, repo: str) -> dict:
+def _github(pr: dict, owner: str) -> dict:
+    repo = pr.get("repo")
+    if not valid_repo(repo):
+        raise ValueError("Invalid repository in pull request")
     path = f"/{owner}/{repo}/pull/"
     link = _link(pr.get("html_url"), "github.com", "/")
     number = ""
     if link:
-        match = re.fullmatch(re.escape(path) + r"([0-9]+)", urlsplit(link).path, re.IGNORECASE)
+        match = re.fullmatch(re.escape(path) + r"([1-9][0-9]*)", urlsplit(link).path, re.I | re.ASCII)
         if match:
             number = match[1]
     return {
@@ -84,8 +87,7 @@ def _read(mapping, key):
         return result, [_jira(row, site) for row in rows[:5]]
     if key == "events":
         return result, [_event(row) for row in rows[:5]]
-    body = result.request_body
-    return result, [_github(row, body["owner"], body["repo"]) for row in rows[:5]]
+    return result, [_github(row, result.request_body["owner"]) for row in rows[:5]]
 
 
 # Limit concurrent reads across tabs as well as within a single overview.
@@ -161,12 +163,12 @@ def _event_time(row: dict) -> str:
         return "Time unavailable"
 
 
-def shortcut_markdown(shortcut: str, items: list[dict], repo: str = "") -> str:
+def shortcut_markdown(shortcut: str, items: list[dict], owner: str = "") -> str:
     project = _plain(jira_project()) if shortcut == "jira" else ""
-    repo = _plain(repo)
+    owner = _plain(owner)
     heading, empty = {
         "jira": (f"Latest Jira tasks in {project}", f"No Jira tasks found in {project}."),
-        "github": (f"Open pull requests in {repo}", f"No open pull requests in {repo}."),
+        "github": (f"Open pull requests for {owner}", f"No open pull requests for {owner}."),
         "calendar": ("Events in the next seven days", "No events in the next seven days."),
     }[shortcut]
     if not items:

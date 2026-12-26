@@ -231,43 +231,31 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(providers.ProviderError):
                 self.exchange(name)
 
-    def test_github_discovery_filters_suspended_installations_and_bad_repositories(self):
-        repo = {"id": 99, "owner": {"login": "tester"}, "name": "workspace"}
-        self.pending.extend(
-            [
-                reply(
-                    {"installations": [{"id": 1, "suspended_at": "yesterday"}, {"id": "../"}, {"id": 7}]}
-                ),
-                reply(
-                    {
-                        "repositories": [
-                            repo,
-                            {**repo, "disabled": True},
-                            {**repo, "name": ".."},
-                            {**repo, "owner": {"login": "../other"}},
-                            {**repo, "id": None},
-                        ]
-                    }
-                ),
-            ]
-        )
+    def test_github_discovery_only_offers_active_installations_not_repository_targets(self):
+        installation = {"id": 7, "account": {"login": "tester"}, "repository_selection": "all"}
+        self.pending.append(reply({"installations": [
+            installation,
+            {"id": 15, "account": {"login": "R-and-D"}, "repository_selection": "selected"},
+            {**installation, "suspended_at": "yesterday"},
+            {**installation, "account": None},
+            {**installation, "account": {"login": "../other"}},
+            {**installation, "account": {"login": "a" * 40}},
+            {**installation, "id": "7"},
+            {**installation, "id": True},
+            {**installation, "id": 0},
+        ]}))
         self.assertEqual(
             providers.discover("github", OLD),
             [
-                {
-                    "id": "7:99:tester/workspace",
-                    "label": "tester/workspace",
-                    "owner": "tester",
-                    "repo": "workspace",
-                }
+                {"id": "installation:15:R-and-D", "label": "R-and-D · Selected repositories",
+                 "owner": "R-and-D", "installation_id": "15"},
+                {"id": "installation:7:tester", "label": "tester · All repositories",
+                 "owner": "tester", "installation_id": "7"},
             ],
         )
         self.assertEqual(
             [url for _, url, _ in self.calls],
-            [
-                "https://api.github.com/user/installations",
-                "https://api.github.com/user/installations/7/repositories",
-            ],
+            ["https://api.github.com/user/installations"],
         )
 
     def test_jira_uses_only_valid_clouds_scopes_and_server_side_pagination(self):

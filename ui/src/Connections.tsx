@@ -20,9 +20,10 @@ import {
 } from './useConnections'
 import './Connections.css'
 
-const nouns = { github: 'repository', jira: 'project', calendar: 'calendar' }
+const nouns = { github: 'GitHub space', jira: 'project', calendar: 'calendar' }
 const descriptions = {
-  github: 'Choose a repository for pull requests and comments.',
+  github:
+    'Choose a GitHub space, either a personal account or an organization. Pull requests span every repository you and the app can access there.',
   jira: 'Choose a project to search and update issues.',
   calendar: 'Choose a calendar to read and schedule meetings.',
 }
@@ -147,8 +148,7 @@ function AccountRow({
             </label>
           ) : source === 'github' ? (
             <p>
-              No repositories available. Install the GitHub app on your selected repositories and refresh this
-              list.
+              No GitHub spaces found. Install the app on your account or organization, then refresh this list.
             </p>
           ) : (
             <p>
@@ -288,10 +288,14 @@ export function Settings({
               Refresh accounts
             </button>
           </div>
-          <p>{descriptions[source]} Only the active selection is used.</p>
+          <p>
+            {descriptions[source]}
+            {source !== 'github' && ' Only the active selection is used.'}
+          </p>
           {source === 'github' && provider?.configured && (
             <div className="github-install">
-              Install the GitHub app on the repositories you want to use, then connect your account.
+              When installing the app on GitHub, choose <strong>All repositories</strong> for the whole space
+              or <strong>Selected repositories</strong> to limit access.
               {installUrl && (
                 <a href={installUrl} target="_blank" rel="noopener noreferrer">
                   Install on GitHub <ArrowUpRight size={14} />
@@ -299,6 +303,12 @@ export function Settings({
               )}
             </div>
           )}
+          {source === 'github' && provider?.accounts.length ? (
+            <p className="github-comment-tip">
+              For comments, include the repository and pull request number.{' '}
+              <code>Comment on owner/repo#5: Looks good.</code>
+            </p>
+          ) : null}
           {error && <div role="alert">{error}</div>}
           {locked && <div className="connection-locked">{locked}</div>}
           {notice && <div role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}

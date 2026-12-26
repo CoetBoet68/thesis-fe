@@ -65,7 +65,8 @@ class WorkspaceFixture(unittest.TestCase):
     def setUp(self):
         self.connected = True
         self.targets = {
-            "github": {"id": "repo", "label": "demo/chosen", "owner": "demo", "repo": "chosen"},
+            "github": {"id": "installation:7:demo", "label": "demo · All repositories",
+                       "owner": "demo", "installation_id": "7"},
             "jira": {"id": "jira", "label": "Studio / KAN", "project": "KAN",
                      "site": "https://studio.atlassian.net", "cloud_id": "623b3ec5-39a4-4a19-b050-14184d774761"},
             "calendar": {"id": "cal", "label": "Calendar", "calendar_id": "personal@example.test",
@@ -145,10 +146,12 @@ class WorkspaceFixture(unittest.TestCase):
             elif path == "/github/pulls:list":
                 upstream = [
                     {
-                        "html_url": f"https://github.com/demo/{payload['repo']}/pull/42",
+                        "repo": "chosen", "html_url": "https://github.com/demo/chosen/pull/42",
                         "title": "Test",
                         "state": "open",
-                    }
+                    },
+                    {"repo": "second", "html_url": "https://github.com/demo/second/pull/42",
+                     "title": "Other project", "state": "open"},
                 ]
             elif path == "/gcal/events:list":
                 upstream = {
@@ -238,6 +241,8 @@ class WorkspaceTests(WorkspaceFixture):
                 if endpoint == COMMENT_ENDPOINT:
                     self.mapping.update(issue_id="KAN-99", body="Invented by the mapper.")
                     confirm = self.stream(prompt=COMMENT_PROMPT)[-1]
+                elif endpoint.startswith("/github/"):
+                    confirm = self.stream(prompt="Comment on demo/chosen#3: Review.")[-1]
                 else:
                     confirm = self.stream()[-1]
                 self.assertEqual(confirm["type"], "confirm")
@@ -388,17 +393,15 @@ class WorkspaceTests(WorkspaceFixture):
 
     def test_overview_bounded_reads_and_partial_failure(self):
         data = self.client.get("/api/overview").json()
-        self.assertEqual([pr["id"] for pr in data["github"]], ["chosen#42"])
+        self.assertEqual([pr["id"] for pr in data["github"]], ["chosen#42", "second#42"])
         self.assertEqual(data["github"][0]["url"], "https://github.com/demo/chosen/pull/42")
+        self.assertEqual(data["github"][1]["url"], "https://github.com/demo/second/pull/42")
         self.assertEqual(data["jira"][0]["url"], "https://studio.atlassian.net/browse/KAN-9")
         self.assertEqual(data["calendar"][0]["start"], "2026-03-01")
         self.assertIsNone(data["calendar"][0]["url"])
         calls = dict(self.api_calls)
         self.assertEqual(set(calls), {"/jira/issues:search", "/github/pulls:list", "/gcal/events:list"})
-        self.assertEqual(
-            {body["repo"] for path, body in self.api_calls if path == "/github/pulls:list"},
-            {"chosen"},
-        )
+        self.assertEqual(calls["/github/pulls:list"], {"owner": "demo", "state": "open", "per_page": 5})
         self.assertEqual(calls["/jira/issues:search"]["issue_types"], ["Task"])
         self.assertEqual(calls["/jira/issues:search"]["maxResults"], 5)
         calendar = calls["/gcal/events:list"]
@@ -413,6 +416,18 @@ class WorkspaceTests(WorkspaceFixture):
         data = self.client.get("/api/overview").json()
         self.assertIsNone(data["github"])
         self.assertEqual(len(data["jira"]), 1)
+
+    def test_github_overview_links_require_the_selected_owner_and_reported_repository(self):
+        import overview
+
+        for url in (
+            "https://github.com/other/chosen/pull/42", "https://github.com/demo/other/pull/42",
+            "https://github.com/demo/chosen/pull/0", "https://github.com.evil.example/demo/chosen/pull/42",
+        ):
+            self.assertIsNone(overview._github({"repo": "chosen", "html_url": url}, "demo")["url"])
+        for repo in ("..", "demo/chosen", "", None):
+            with self.assertRaises(ValueError):
+                overview._github({"repo": repo}, "demo")
 
     def test_shortcuts_only_issue_the_expected_live_read(self):
         self.unavailable = "/infer"
@@ -443,7 +458,10 @@ class WorkspaceTests(WorkspaceFixture):
                 if shortcut == "jira":
                     self.assertEqual(body, {"issue_types": ["Task"], "maxResults": 5})
                 elif shortcut == "github":
-                    self.assertEqual(body["repo"], "chosen")
+                    self.assertNotIn("repo", body)
+                    self.assertEqual(body["owner"], "demo")
+                    self.assertIn("Open pull requests for demo", message["content"])
+                    self.assertIn("[second#42](https://github.com/demo/second/pull/42)", message["content"])
                     self.assertEqual(body["state"], "open")
                 else:
                     self.assertEqual(
