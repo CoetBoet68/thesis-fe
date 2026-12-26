@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from overview import overview
-from pipeline import ask, bert, confirm, history, mapper, pending, public_data
+from pipeline import ask, bert, confirm, display_messages, history, mapper, pending, public_data
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -178,7 +178,8 @@ def delete_chat(chat_id: PositiveInt):
 
 @app.get("/api/chats/{chat_id}/messages")
 def messages(chat_id: PositiveInt):
-    return service_call(history.list_messages, chat_id)
+    rows = service_call(history.list_messages, chat_id)
+    return list(display_messages(rows)) if isinstance(rows, list) else rows
 
 
 def stream(events):
