@@ -28,7 +28,7 @@ type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'account'; source
 type Editor = RefObject<HTMLTextAreaElement | null>
 const examples = {
   jira: ['Jira issues', 'Show me the latest issues in my selected Jira project.'],
-  github: ['Pull requests', 'List open pull requests in my selected repository.'],
+  github: ['Pull requests', 'List open pull requests across all accessible repositories in my GitHub space.'],
   calendar: ['My schedule', 'What meetings do I have in the next 7 days?'],
 }
 
@@ -198,7 +198,7 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
 }
 
 function WorkspacePage({ user, signOut }: { user: User; signOut: () => Promise<void> }) {
-  const links = useConnections(user)
+  const links = useConnections(user.id)
   const revision = links.data?.revision
   const available = sources.filter((source) => selectedAccount(links.provider(source)))
   const connected = available.length > 0

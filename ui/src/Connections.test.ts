@@ -7,8 +7,14 @@ import {
   type Provider,
 } from './useConnections'
 
-const shared = { id: 'workspace', label: 'Project connection', active: true, reconnect: false, target: null }
-const github: Provider = { provider: 'github', configured: true, accounts: [shared] }
+const personal = {
+  id: 'alex',
+  label: 'Alex',
+  active: true,
+  reconnect: false,
+  target: { id: 'r', label: 'repo' },
+}
+const github: Provider = { provider: 'github', configured: true, accounts: [personal] }
 const snapshot = {
   revision: 'initial',
   providers: [
@@ -18,25 +24,34 @@ const snapshot = {
   ],
 }
 
-it('never accepts a workspace default for a member, or ambiguous account lists', () => {
-  expect(() => parseConnections(snapshot, false)).toThrow(/verify/)
-  expect(parseConnections(snapshot, true).revision).toBe('initial')
-  expect(selectedAccount(github)).toBe(shared)
-  expect(() => parseConnections({ ...snapshot, revision: '' }, true)).toThrow(/verify/)
-  expect(() => parseConnections({ ...snapshot, providers: [github, github, github] }, true)).toThrow(/verify/)
+it('requires a personal account with an active target for every provider', () => {
+  expect(parseConnections(snapshot).revision).toBe('initial')
+  expect(selectedAccount(github)).toBe(personal)
+  expect(selectedAccount({ ...github, configured: false })).toBeUndefined()
+  for (const invalid of [{ active: false }, { reconnect: true }, { target: null }]) {
+    expect(selectedAccount({ ...github, accounts: [{ ...personal, ...invalid }] })).toBeUndefined()
+  }
+})
+
+it('rejects retired shared IDs even when accompanied by a valid target', () => {
+  for (const target of [null, personal.target]) {
+    const stale = { ...github, accounts: [{ ...personal, id: 'workspace', target }] }
+    expect(selectedAccount(stale)).toBeUndefined()
+    expect(() =>
+      parseConnections({ ...snapshot, providers: [stale, ...snapshot.providers.slice(1)] }),
+    ).toThrow(/verify/)
+  }
+})
+
+it('rejects missing revisions and ambiguous account lists', () => {
+  expect(() => parseConnections({ ...snapshot, revision: '' })).toThrow(/verify/)
+  expect(() => parseConnections({ ...snapshot, providers: [github, github, github] })).toThrow(/verify/)
   expect(() =>
-    parseConnections(
-      { ...snapshot, providers: snapshot.providers.map((item) => ({ ...item, accounts: [shared, shared] })) },
-      true,
-    ),
-  ).toThrow(/verify/)
-  expect(selectedAccount({ ...github, accounts: [{ ...shared, id: 'personal' }] })).toBeUndefined()
-  expect(
-    selectedAccount({
-      ...github,
-      accounts: [{ ...shared, id: 'personal', reconnect: true, target: { id: 'r', label: 'repo' } }],
+    parseConnections({
+      ...snapshot,
+      providers: snapshot.providers.map((item) => ({ ...item, accounts: [personal, personal] })),
     }),
-  ).toBeUndefined()
+  ).toThrow(/verify/)
 })
 
 it('only accepts the expected authorization endpoint for each provider', () => {

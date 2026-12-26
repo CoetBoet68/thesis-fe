@@ -3,7 +3,7 @@ import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { LoaderCircle, ShieldCheck } from 'lucide-react'
 import { Inspector } from './Inspector'
-import type { Message } from './api'
+import type { Confirmation, Message } from './api'
 import type { Workspace } from './useWorkspace'
 
 const progress = {
@@ -18,6 +18,30 @@ const actions: Record<string, string> = {
   '/github/pulls/comments:create': 'Comment on a GitHub pull request',
   '/gcal/events:create': 'Create a calendar event',
 }
+// Only build a review link from the structured request the user will actually approve.
+function githubComment(payload: Confirmation['body']) {
+  const { owner, repo, pull_number, body } = payload
+  if (
+    typeof owner !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(owner) ||
+    typeof repo !== 'string' ||
+    !/^[A-Za-z0-9._-]{1,100}$/.test(repo) ||
+    repo === '.' ||
+    repo === '..' ||
+    typeof pull_number !== 'number' ||
+    !Number.isSafeInteger(pull_number) ||
+    pull_number <= 0 ||
+    typeof body !== 'string' ||
+    !body.trim()
+  )
+    return null
+  return {
+    label: owner + '/' + repo + '#' + pull_number,
+    href: 'https://github.com/' + owner + '/' + repo + '/pull/' + pull_number,
+    body,
+  }
+}
+
 const Reply = memo(function Reply({ text }: { text: string }) {
   return (
     <Markdown
@@ -70,6 +94,8 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
   const box = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const pending = w.confirmation
+  const isComment = pending?.endpoint === '/github/pulls/comments:create'
+  const comment = isComment ? githubComment(pending.body) : null
   useEffect(() => {
     follow.current = true
   }, [w.activeChat?.id, w.loadingMessages])
@@ -140,23 +166,51 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
             </header>
             {pending.destination && (
               <p className="approval-destination">
-                Send to <strong>{pending.destination}</strong>
+                {isComment ? 'GitHub connection' : 'Send to'} <strong>{pending.destination}</strong>
               </p>
             )}
             <p>Check the details before sending. This request expires in five minutes.</p>
-            <dl>
-              {Object.entries(pending.body).map(([field, value]) => (
-                <div key={field}>
-                  <dt>{field.replaceAll('_', ' ')}</dt>
-                  <dd>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd>
-                </div>
-              ))}
-            </dl>
+            {isComment ? (
+              comment ? (
+                <dl>
+                  <div>
+                    <dt>Pull request</dt>
+                    <dd>
+                      <a href={comment.href} target="_blank" rel="noopener noreferrer">
+                        {comment.label}
+                      </a>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Comment</dt>
+                    <dd>{comment.body}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <p role="alert">
+                  Cannot verify the pull request or comment. Cancel and include the repository and pull
+                  request number.
+                </p>
+              )
+            ) : (
+              <dl>
+                {Object.entries(pending.body).map(([field, value]) => (
+                  <div key={field}>
+                    <dt>{field.replaceAll('_', ' ')}</dt>
+                    <dd>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             <div className="buttons">
               <button className="soft" onClick={() => w.confirm(false)} disabled={w.busy}>
                 Cancel
               </button>
-              <button className="primary" onClick={() => w.confirm(true)} disabled={w.busy}>
+              <button
+                className="primary"
+                onClick={() => w.confirm(true)}
+                disabled={w.busy || (isComment && !comment)}
+              >
                 Confirm and send
               </button>
             </div>

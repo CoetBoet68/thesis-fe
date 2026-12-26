@@ -38,9 +38,9 @@ function recent(chat: Chat) {
 
 // One controller per hook. Guards read the current state synchronously, including
 // two clicks in the same render and callbacks captured before a chat switch.
-function createWorkspace(connected = true, userId?: string, revision?: string) {
-  const identity = userId ? { userId } : undefined
-  const scope = () => (userId && revision ? { userId, revision } : undefined)
+function createWorkspace(connected: boolean, userId: string, revision?: string) {
+  const identity = { userId }
+  const scope = () => ({ userId, revision })
   let state: State = {
     ...blank,
     chats: [],
@@ -82,7 +82,7 @@ function createWorkspace(connected = true, userId?: string, revision?: string) {
   }
 
   async function refreshOverview() {
-    if (!connected || (userId && !revision)) return false
+    if (!connected || !revision) return false
     overview?.abort()
     overview = new AbortController()
     const { signal } = overview
@@ -245,7 +245,7 @@ function createWorkspace(connected = true, userId?: string, revision?: string) {
 
   async function send(text: string, shortcut?: keyof Overview) {
     const prompt = text.trim()
-    if ((userId && !revision) || locked() || state.loadingMessages || !prompt) return false
+    if (!revision || locked() || state.loadingMessages || !prompt) return false
     if (historyFailed) {
       update({ error: 'Reopen this chat to load its history before sending a message.' })
       return false
@@ -271,7 +271,7 @@ function createWorkspace(connected = true, userId?: string, revision?: string) {
 
   async function confirm(approve: boolean) {
     const { activeChat, confirmation } = state
-    if ((userId && !revision) || state.busy || !activeChat || !confirmation) return false
+    if (!revision || state.busy || !activeChat || !confirmation) return false
     const { token } = confirmation
     return write(async (signal) => {
       update({ confirmation: null, status: approve ? 'api' : null })
@@ -349,7 +349,7 @@ function createWorkspace(connected = true, userId?: string, revision?: string) {
   }
 }
 
-export function useWorkspace(connected = true, userId?: string, revision?: string) {
+export function useWorkspace(connected: boolean, userId: string, revision?: string) {
   const [workspace] = useState(() => createWorkspace(connected, userId, revision))
   const state = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
   useEffect(workspace.start, [workspace])

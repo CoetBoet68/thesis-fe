@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import secrets
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -19,9 +20,6 @@ with (
     patch.dict(
         os.environ,
         clear=True,
-        JIRA_PROJECT_KEY="KAN",
-        GITHUB_OWNER="CoetBoet68",
-        GCAL_CALENDAR_ID="workspace",
         API_BASIC_USER="synthetic",
         API_BASIC_PASSWORD="fake-secret",
         MAPPER_API_TOKEN="fake-secret",
@@ -50,23 +48,35 @@ def response(payload, status=200):
 
 class WorkspaceFixture(unittest.TestCase):
     def snapshot(self, user):
-        project = {
-            "id": "workspace", "label": "Project connection", "active": True,
-            "target": None, "reconnect": False,
-        }
-        return {
-            "revision": "initial",
-            "providers": [
-                {"provider": name, "configured": False, "accounts": [project] if user.is_owner else []}
-                for name in ("jira", "github", "calendar")
-            ],
-        }
+        rows = []
+        for name, target in self.targets.items():
+            account = {
+                "id": name + "-id", "label": "Personal " + name, "active": True, "reconnect": False,
+                "target": {"id": target["id"], "label": target["label"]},
+            }
+            rows.append({"provider": name, "configured": True, "accounts": [account] if self.connected else []})
+        return {"revision": "initial", "providers": rows}
+
+    def resolve(self, uid, provider, revision):
+        self.assertTrue(self.connected)
+        self.assertEqual(uid, self.user.id)
+        return {"credentials": {"access_token": secrets.token_urlsafe(32)}, "target": self.targets[provider]}
 
     def setUp(self):
+        self.connected = True
+        self.targets = {
+            "github": {"id": "installation:7:demo", "label": "demo · All repositories",
+                       "owner": "demo", "installation_id": "7"},
+            "jira": {"id": "jira", "label": "Studio / KAN", "project": "KAN",
+                     "site": "https://studio.atlassian.net", "cloud_id": "623b3ec5-39a4-4a19-b050-14184d774761"},
+            "calendar": {"id": "cal", "label": "Calendar", "calendar_id": "personal@example.test",
+                         "timezone": "UTC", "writable": True},
+        }
+        self.enterContext(patch("services.api_client._tls_files_present", return_value=True))
         self.enterContext(patch("auth.init_auth"))
         self.enterContext(patch("connections.init_connections"))
         self.enterContext(patch("connections.snapshot", side_effect=self.snapshot))
-        self.enterContext(patch("connections.get_active", return_value=None))
+        self.enterContext(patch("connections.get_active", side_effect=self.resolve))
         self.user = auth.User(id=auth.OWNER_ID, email="owner@example.test", name="Owner",
                               is_owner=True, has_password=True)
         main.app.dependency_overrides[auth.require_user] = lambda: self.user
@@ -86,6 +96,16 @@ class WorkspaceFixture(unittest.TestCase):
     def service(self, method, url, **kwargs):
         self.assertIs(kwargs.get("allow_redirects"), False)
         path = urlsplit(url).path
+        if path.startswith("/personal/"):
+            self.assertEqual(urlsplit(url).scheme, "https")
+            self.assertEqual(urlsplit(url).netloc, "thesis-api.assistant.svc.cluster.local")
+            self.assertEqual(kwargs["verify"], "/run/assistant-api-tls/ca.crt")
+            self.assertEqual(kwargs["cert"], ("/run/assistant-api-tls/tls.crt", "/run/assistant-api-tls/tls.key"))
+            self.assertIsNotNone(kwargs["auth"])
+            path = path.removeprefix("/personal")
+        else:
+            self.assertNotIn(path, READ_ENDPOINTS | WRITE_ENDPOINTS)
+            self.assertNotIn("cert", kwargs)
         payload = kwargs.get("json")
         if path == self.unavailable:
             raise requests.Timeout("private downstream details fake-secret")
@@ -126,10 +146,12 @@ class WorkspaceFixture(unittest.TestCase):
             elif path == "/github/pulls:list":
                 upstream = [
                     {
-                        "html_url": f"https://github.com/CoetBoet68/{payload['repo']}/pull/42",
+                        "repo": "chosen", "html_url": "https://github.com/demo/chosen/pull/42",
                         "title": "Test",
                         "state": "open",
-                    }
+                    },
+                    {"repo": "second", "html_url": "https://github.com/demo/second/pull/42",
+                     "title": "Other project", "state": "open"},
                 ]
             elif path == "/gcal/events:list":
                 upstream = {
@@ -212,11 +234,15 @@ class WorkspaceTests(WorkspaceFixture):
                     "issuetype": "Task",
                     "owner": "other",
                     "calendarId": "other",
+                    "start": "2026-03-08T09:00:00Z",
+                    "end": "2026-03-08T10:00:00Z",
                     "attendees": ["other"],
                 }
                 if endpoint == COMMENT_ENDPOINT:
                     self.mapping.update(issue_id="KAN-99", body="Invented by the mapper.")
                     confirm = self.stream(prompt=COMMENT_PROMPT)[-1]
+                elif endpoint.startswith("/github/"):
+                    confirm = self.stream(prompt="Comment on demo/chosen#3: Review.")[-1]
                 else:
                     confirm = self.stream()[-1]
                 self.assertEqual(confirm["type"], "confirm")
@@ -230,9 +256,9 @@ class WorkspaceTests(WorkspaceFixture):
                 self.assertEqual(self.stream("confirm", **decision)[-1]["type"], "error")
                 self.assertEqual(self.api_calls, [(endpoint, confirm["body"])])
                 if endpoint.startswith("/github/"):
-                    self.assertEqual(confirm["body"]["owner"], "CoetBoet68")
+                    self.assertEqual(confirm["body"]["owner"], "demo")
                 elif endpoint.startswith("/gcal/"):
-                    self.assertEqual(confirm["body"]["calendarId"], "workspace")
+                    self.assertEqual(confirm["body"]["calendarId"], "personal@example.test")
                     self.assertNotIn("attendees", confirm["body"])
                 elif endpoint == "/jira/issues:create":
                     self.assertEqual(confirm["body"]["project"], "KAN")
@@ -279,11 +305,11 @@ class WorkspaceTests(WorkspaceFixture):
     def test_github_comment_preserves_its_own_mapping(self):
         self.mapping = {
             "endpoint": "/github/pulls/comments:create",
-            "repo": "thesis-fe",
+            "repo": "chosen",
             "pull_number": 1,
             "body": "Ready.",
         }
-        review = self.stream(prompt="Comment on PR 1 in thesis-fe: Ready.")[-1]
+        review = self.stream(prompt="Comment on PR 1 in chosen: Ready.")[-1]
         self.assertEqual(review["type"], "confirm")
         self.assertEqual(review["endpoint"], self.mapping["endpoint"])
         self.assertFalse(self.api_calls)
@@ -367,17 +393,15 @@ class WorkspaceTests(WorkspaceFixture):
 
     def test_overview_bounded_reads_and_partial_failure(self):
         data = self.client.get("/api/overview").json()
-        self.assertEqual([pr["id"] for pr in data["github"]], ["thesis-fe#42", "thesis-bert#42"])
-        self.assertEqual(data["github"][0]["url"], "https://github.com/CoetBoet68/thesis-fe/pull/42")
-        self.assertEqual(data["jira"][0]["url"], "https://it-assistant.atlassian.net/browse/KAN-9")
+        self.assertEqual([pr["id"] for pr in data["github"]], ["chosen#42", "second#42"])
+        self.assertEqual(data["github"][0]["url"], "https://github.com/demo/chosen/pull/42")
+        self.assertEqual(data["github"][1]["url"], "https://github.com/demo/second/pull/42")
+        self.assertEqual(data["jira"][0]["url"], "https://studio.atlassian.net/browse/KAN-9")
         self.assertEqual(data["calendar"][0]["start"], "2026-03-01")
         self.assertIsNone(data["calendar"][0]["url"])
         calls = dict(self.api_calls)
         self.assertEqual(set(calls), {"/jira/issues:search", "/github/pulls:list", "/gcal/events:list"})
-        self.assertEqual(
-            {body["repo"] for path, body in self.api_calls if path == "/github/pulls:list"},
-            {"thesis-fe", "thesis-bert"},
-        )
+        self.assertEqual(calls["/github/pulls:list"], {"owner": "demo", "state": "open", "per_page": 5})
         self.assertEqual(calls["/jira/issues:search"]["issue_types"], ["Task"])
         self.assertEqual(calls["/jira/issues:search"]["maxResults"], 5)
         calendar = calls["/gcal/events:list"]
@@ -387,20 +411,32 @@ class WorkspaceTests(WorkspaceFixture):
             ).days,
             7,
         )
-        self.assertEqual(calendar["calendarId"], "workspace")
+        self.assertEqual(calendar["calendarId"], "personal@example.test")
         self.unavailable = "/github/pulls:list"
         data = self.client.get("/api/overview").json()
         self.assertIsNone(data["github"])
         self.assertEqual(len(data["jira"]), 1)
 
+    def test_github_overview_links_require_the_selected_owner_and_reported_repository(self):
+        import overview
+
+        for url in (
+            "https://github.com/other/chosen/pull/42", "https://github.com/demo/other/pull/42",
+            "https://github.com/demo/chosen/pull/0", "https://github.com.evil.example/demo/chosen/pull/42",
+        ):
+            self.assertIsNone(overview._github({"repo": "chosen", "html_url": url}, "demo")["url"])
+        for repo in ("..", "demo/chosen", "", None):
+            with self.assertRaises(ValueError):
+                overview._github({"repo": repo}, "demo")
+
     def test_shortcuts_only_issue_the_expected_live_read(self):
         self.unavailable = "/infer"
         for shortcut, endpoint, expected in (
-            ("jira", "/jira/issues:search", "[KAN-9](https://it-assistant.atlassian.net/browse/KAN-9)"),
+            ("jira", "/jira/issues:search", "[KAN-9](https://studio.atlassian.net/browse/KAN-9)"),
             (
                 "github",
                 "/github/pulls:list",
-                "[thesis-fe#42](https://github.com/CoetBoet68/thesis-fe/pull/42)",
+                "[chosen#42](https://github.com/demo/chosen/pull/42)",
             ),
             ("calendar", "/gcal/events:list", "2026-03-01 (all day)"),
         ):
@@ -422,7 +458,10 @@ class WorkspaceTests(WorkspaceFixture):
                 if shortcut == "jira":
                     self.assertEqual(body, {"issue_types": ["Task"], "maxResults": 5})
                 elif shortcut == "github":
-                    self.assertEqual(body["repo"], "thesis-fe")
+                    self.assertNotIn("repo", body)
+                    self.assertEqual(body["owner"], "demo")
+                    self.assertIn("Open pull requests for demo", message["content"])
+                    self.assertIn("[second#42](https://github.com/demo/second/pull/42)", message["content"])
                     self.assertEqual(body["state"], "open")
                 else:
                     self.assertEqual(
@@ -483,7 +522,28 @@ class WorkspaceTests(WorkspaceFixture):
         self.assertEqual(self.client.post("/api/chats/1/ask", json={"prompt": "Hello"}).status_code, 401)
         self.assertFalse(self.api_calls or self.messages)
 
+    def test_disconnected_owner_has_no_provider_access_even_with_legacy_settings(self):
+        self.connected = False
+        with patch.dict(os.environ, GITHUB_OWNER="legacy", JIRA_PROJECT_KEY="OLD", GCAL_CALENDAR_ID="primary"):
+            self.assertEqual(self.client.get("/api/overview").status_code, 403)
+            for shortcut in ("github", "jira", "calendar"):
+                result = self.client.post(
+                    "/api/chats/1/ask", json={"prompt": "Show results", "shortcut": shortcut}
+                )
+                self.assertEqual(result.status_code, 403)
+            self.assertEqual(self.stream(prompt="Private meeting notes")[-1]["type"], "done")
+        self.assertFalse(self.api_calls)
+
+    def test_missing_mount_does_not_break_health_or_send_provider_requests(self):
+        with patch("services.api_client._tls_files_present", return_value=False):
+            self.assertEqual(self.client.get("/_stcore/health").text, "ok")
+            self.assertEqual(self.stream(prompt="Check Jira")[-1]["type"], "error")
+            self.assertEqual(self.client.get("/api/overview").json(),
+                             {"github": None, "jira": None, "calendar": None})
+        self.assertFalse(self.api_calls)
+
     def test_member_has_scoped_history_and_local_summaries_only(self):
+        self.connected = False
         self.user = self.user.model_copy(update={"id": "77895253-ecc2-4c36-9cf7-18e56b6b9956", "is_owner": False})
         self.assertEqual(self.client.get("/api/overview").status_code, 403)
         forged = {"X-Workspace-Owner": auth.OWNER_ID}

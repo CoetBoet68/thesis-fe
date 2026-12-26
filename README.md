@@ -23,14 +23,14 @@ Open [the built app](http://127.0.0.1:8501/). For hot reload, keep Uvicorn runni
 
 ### Backend settings
 
-The default service names resolve inside the cluster. For local integration work, point the following variables at isolated services. Use server-side environment variables or a private backend `.env` file. Never put tokens in the Vite bundle, browser storage or Docker build arguments.
+The default service names resolve inside the cluster. Use isolated model and history services for local development. The provider API only accepts the service origin documented below. Use server-side environment variables or a private backend `.env` file. Never put tokens in the Vite bundle, browser storage or Docker build arguments.
 
 | Purpose | Variables |
 | --- | --- |
 | Service roots | `BERT_BASE_URL`, `MAPPER_BASE_URL`, `API_BASE_URL`, `HISTORY_BASE_URL`, `LLM_BASE_URL` |
 | Model authentication | `BERT_API_TOKEN`, `MAPPER_API_TOKEN`, `LLM_API_TOKEN` |
 | Service authentication | `API_BASIC_USER`, `API_BASIC_PASSWORD`, `HISTORY_BASIC_USER`, `HISTORY_BASIC_PASSWORD` |
-| Integration scope | `JIRA_PROJECT_KEY`, `JIRA_BASE_URL`, `GITHUB_OWNER`, `GCAL_CALENDAR_ID` |
+| Provider API | `https://thesis-api.assistant.svc.cluster.local` with a dedicated client certificate |
 | Additional trusted hostnames | `FRONTEND_ALLOWED_HOSTS` as a comma-separated list without ports |
 
 See [app/config.py](app/config.py) for optional headers and timeouts. Use service roots without route suffixes such as `/infer`. Start with mock data for write operations. Check that canceling a proposed provider write leaves the target unchanged and that approval executes it once.
@@ -60,20 +60,22 @@ The [Dockerfile](Dockerfile) builds static assets with Node and starts one non-r
 2. Provide `AUTH_DATABASE_URL` for a dedicated private PostgreSQL database, `AUTH_OWNER_EMAIL`, `AUTH_OWNER_NAME` and an Argon2id `AUTH_OWNER_PASSWORD_HASH` to bootstrap the owner. The password hash is only used on first creation. These go in server-side configuration. The service fails closed if it cannot load the account database.
 3. Deploy the bridge with a secure HTTPS origin. Only the health, static and sign-in surfaces are public. The session cookie is Secure, HttpOnly and host-only. Sessions expire after 12 hours. Signing out revokes the current session. A password change revokes prior sessions. Never roll back to the unauthenticated workspace after enabling accounts.
 4. To enable Google Identity Services, register a web client with the exact authorised origin, then set the public `GOOGLE_CLIENT_ID` in the server configuration and restart the bridge. No Google client secret is needed for this identity flow. The backend verifies the ID token and binds the subject to a pre-provisioned Gmail or Workspace identity. Google sign-in grants no Calendar access.
-5. The owner retains the original history, provider connections and training controls. Other accounts can manage private chats and summarise their own meeting notes. The bridge never falls back to the owner’s providers for members. Verify both roles after updating.
+5. The owner retains the original history and training controls. Other accounts can manage private chats and summarise their own meeting notes. Each user needs a linked provider and selected resource, including the owner. Verify both roles after updating.
 
 ## Personal connections
 
-Deploy the API service with authenticated `/personal/` routes before this image. Maintain the existing owner credentials for the project connection. Members can authorise their own accounts. Keep every secret in the server environment and back up the account database and encryption key separately. Do not put secret values in Vite variables, log lines or examples.
+Deploy the API service with authenticated `/personal/` routes before this image. Mount the private CA certificate, client certificate and client key read-only as `ca.crt`, `tls.crt` and `tls.key` in `/run/assistant-api-tls`. Configure matching API service authentication. Plain HTTP, redirects, absent TLS files and alternate hosts are rejected. The workspace and provider API do not use shared provider credentials. Keep every secret in the server environment and back up the account database and encryption key separately. Do not put secret values in Vite variables, log lines or examples.
 
 * Set `OAUTH_PUBLIC_ORIGIN` to the canonical HTTPS origin and `CONNECTIONS_KEY` to a persistent random 32-byte key encoded as padded URL-safe Base64. Loss or replacement of this key prevents decryption. Keep callback query parameters out of proxy logs.
-* Register a GitHub App with expiring user tokens, pull request read/write and metadata read. Use `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` and `GITHUB_APP_SLUG`. Install the app only on approved repositories. The callback path is `/oauth/callback/github`.
+* Register a GitHub App with expiring user tokens, pull request read/write and metadata read. Use `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` and `GITHUB_APP_SLUG`. Choose the GitHub account or organization to use. The All repositories installation covers the whole space, including future repositories. A limited installation restricts the available set. The callback path is `/oauth/callback/github`.
 * Register an Atlassian OAuth 2.0 integration with Jira issue read/write and user read. Use `JIRA_OAUTH_CLIENT_ID` and `JIRA_OAUTH_CLIENT_SECRET`. The callback path is `/oauth/callback/jira`. Authorise each site explicitly. Remove provider grants from Atlassian Connected apps when disconnecting.
 * Enable the Calendar API for the Google web client. Use `GOOGLE_CLIENT_ID` and server-only `GOOGLE_CLIENT_SECRET`. Allow the exact JavaScript origin and callback path `/oauth/callback/calendar`. The consent flow asks for the email identity, calendar list and event access separately from login.
-* Open Connections, link an identity and select a target. Validate the destination before confirming a write. Switching or disconnecting invalidates old approvals. Removing an active account leaves the service disconnected. Only the owner can explicitly reselect the project connection.
+* Open Connections, link an identity and select a target. Validate the destination before confirming a write. Switching or disconnecting invalidates old approvals. Removing an active account leaves the service disconnected. Select a linked account and target to start using it again.
 * Account creation stays off. A future restricted pilot requires both `AUTH_REGISTRATION_ENABLED=1` and `AUTH_REGISTRATION_EMAIL_ALLOWLIST` with comma-separated addresses. An allowlist alone cannot verify email ownership. Use controlled testing only until invitation or verification is implemented. Sign-ups are local-only. Keep developer provisioning disabled in deployment.
 
 ## Using the workspace
+
+For GitHub, try `List open pull requests`, `List open pull requests in owner/repo`, or `Show owner/repo#5`. For a write, use `Comment on owner/repo#5: Ready for review.` with the correct repository and number. Confirm the linked PR and exact comment in the preview. The API checks that the repository belongs to the installation and the number identifies a pull request.
 
 For a Jira comment, use `Comment on KAN-123: Ready for review.` with the actual issue key and text. The server extracts one key and the comment after the colon from your request. Check the preview and confirm once. Ambiguous targets and keys outside the configured project are rejected. Debug mode keeps the original prediction for comparison when it differs from the proposed action.
 
@@ -81,4 +83,4 @@ Use your initials to open account settings, change your password or sign out. Ac
 
 Select a suggestion to preview a read-only query. Sending it unchanged uses the provider directly and saves a snapshot with source links. Editing the text switches to the normal intent, mapping, API and summarisation pipeline. Review the search filters if the results differ from what you expected. Free-text requests can be misclassified. Check the proposed target and details before confirming an external write. A pending action expires after five minutes or on server restart. If a response is interrupted, check the provider before retrying.
 
-The overview shows up to five recent Jira tasks, five open pull requests across thesis-fe and thesis-bert, and five events from the coming week. The GitHub chat shortcut queries thesis-fe. The calendar card uses browser time and saved shortcuts use UTC. Debug mode exposes request timing, model output and editable training examples. Saving an example does not start retraining.
+The overview shows up to five recent Jira tasks, five recently updated open pull requests across the selected GitHub installation, and five events from the coming week. The GitHub chat shortcut covers the same installation. An earlier single-repository selection needs to be replaced in Connections. The calendar card uses browser time and saved shortcuts use UTC. Debug mode exposes request timing, model output and editable training examples. Saving an example does not start retraining.

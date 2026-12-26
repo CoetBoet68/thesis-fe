@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from time import monotonic
 
+import github_commands
 import requests
 from config import settings
 from overview import shortcut_markdown, shortcut_read
@@ -168,7 +169,7 @@ def run_shortcut(chat_id: int, shortcut: str):
                 "error": None,
             },
         }
-        content = shortcut_markdown(shortcut, rows, result.request_body.get("repo", ""))
+        content = shortcut_markdown(shortcut, rows, result.request_body.get("owner", ""))
         yield finish(chat_id, public_data(content), meta)
     except Unavailable as exc:
         yield fail(chat_id, "api", str(exc))
@@ -196,7 +197,7 @@ def requested_mapping(prompt: str, predicted: dict) -> dict | None:
         "jira" in prefix[0].lower() or re.match(r"[A-Z][A-Z0-9_]*-\d+", target, re.I | re.ASCII)
     )
     if not jira_target and predicted.get("endpoint") != _COMMENT:
-        return predicted
+        return github_commands.from_model(prompt, predicted)
     fields = _COMMENT_FIELDS.fullmatch(target)
     if not fields or not fields["text"].strip():
         return None
@@ -204,6 +205,22 @@ def requested_mapping(prompt: str, predicted: dict) -> dict | None:
     if key.split("-")[0] != jira_project():
         return None
     return {"endpoint": _COMMENT, "issue_id": key, "body": fields["text"].strip()}
+
+
+def _submit(turn: Turn):
+    if turn.endpoint not in WRITE_ENDPOINTS:
+        yield from execute(turn)
+        return
+    if public_data(turn.body) != turn.body:
+        yield fail(turn.chat_id, "mapper", "The proposed change contains private fields and cannot be confirmed.")
+        return
+    yield line({
+        "type": "confirm",
+        "destination": public_data(destination(turn.endpoint, turn.body)),
+        "token": pending.add(turn),
+        "endpoint": turn.endpoint,
+        "body": turn.body,
+    })
 
 
 def ask(chat_id: int, prompt: str, shortcut: str | None = None):
@@ -225,6 +242,15 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         return
     stage = "bert"
     try:
+        command = github_commands.parse(prompt)
+        if command:
+            endpoint, body = api.prepare_mapping(command)
+            intent = "github_action" if endpoint == github_commands.COMMENT else "github_context"
+            yield from _submit(Turn(
+                chat_id, prompt, intent, datetime.now(timezone.utc).isoformat(), endpoint, body,
+                {"source": "github"}, provider_scope.get().binding,
+            ))
+            return
         yield status(stage)
         prediction = bert.infer_intent(prompt)
         yield phase(stage, {"text": prompt, "top_k": None}, prediction.raw, prediction.latency_seconds)
@@ -262,11 +288,6 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             )
             return
         endpoint, body = api.prepare_mapping(mapping)
-        if endpoint in WRITE_ENDPOINTS and public_data(body) != body:
-            yield fail(
-                chat_id, stage, "The proposed change contains private fields and cannot be confirmed."
-            )
-            return
         meta = {
             "bert": {
                 "intent": prediction.prediction,
@@ -286,17 +307,6 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta,
             provider_scope.get().binding,
         )
-        if endpoint in WRITE_ENDPOINTS:
-            yield line(
-                {
-                    "type": "confirm",
-                    "destination": public_data(destination(endpoint, body)),
-                    "token": pending.add(turn),
-                    "endpoint": endpoint,
-                    "body": public_data(body),
-                }
-            )
-            return
     except Unavailable as exc:
         yield fail(chat_id, "api", str(exc))
         return
@@ -308,7 +318,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         )
         yield fail(chat_id, stage, message)
         return
-    yield from execute(turn)
+    yield from _submit(turn)
 
 
 def confirm(chat_id: int, token: str, approve: bool):
@@ -397,12 +407,16 @@ def execute(turn: Turn):
             "latency_seconds": result.latency_seconds,
             "error": None,
         }
-        if turn.endpoint == _COMMENT:
-            key = turn.body["issue_id"]
-            if isinstance(response, dict) and response.get("body") == turn.body["body"]:
-                receipt = f"Jira confirmed your comment on **{key}**."
+        if turn.endpoint in (_COMMENT, github_commands.COMMENT):
+            if turn.endpoint == _COMMENT:
+                provider, key = "Jira", turn.body["issue_id"]
             else:
-                receipt = f"Jira accepted the request. Check the comment on **{key}** before retrying."
+                provider = "GitHub"
+                key = f"{turn.body['owner']}/{turn.body['repo']}#{turn.body['pull_number']}"
+            if isinstance(response, dict) and response.get("body") == turn.body["body"]:
+                receipt = f"{provider} confirmed your comment on **{key}**."
+            else:
+                receipt = f"{provider} accepted the request. Check the comment on **{key}** before retrying."
             yield finish(turn.chat_id, receipt, turn.meta)
             return
 

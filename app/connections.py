@@ -43,7 +43,7 @@ class Finish(auth.Form):
 
 
 class Select(auth.Form):
-    target_id: str | None = Field(max_length=1024)
+    target_id: str = Field(min_length=1, max_length=1024)
 
 
 def _configured(provider):
@@ -74,17 +74,6 @@ def _snapshot(db, uid):
             (uid,),
         )
     }
-    if uid == auth.OWNER_ID:
-        for provider in accounts:
-            accounts[provider].append(
-                {
-                    "id": "workspace",
-                    "label": "Project connection",
-                    "active": provider not in selections,
-                    "target": None,
-                    "reconnect": False,
-                }
-            )
     for row in db.execute(
         """SELECT provider, id, label, reconnect FROM oauth_connections
            WHERE account_id=%s ORDER BY label, id""",
@@ -92,6 +81,8 @@ def _snapshot(db, uid):
     ):
         selected = selections.get(row["provider"], {})
         active = selected.get("connection_id") == row["id"]
+        if active and row["provider"] == "github":
+            active = providers.github_installation(selected.get("target_id"))
         target = {"id": selected["target_id"], "label": selected["target_label"]} if active else None
         accounts[row["provider"]].append(
             {
@@ -253,7 +244,7 @@ def _credentials(uid, provider, revision, connection_id=None):
         target = None
         if connection_id is None:
             current = db.execute(
-                """SELECT connection_id, target FROM oauth_selections
+                """SELECT connection_id, target, target_id FROM oauth_selections
                    WHERE account_id=%s AND provider=%s""",
                 (uid, provider),
             ).fetchone()
@@ -261,6 +252,8 @@ def _credentials(uid, provider, revision, connection_id=None):
                 return None
             connection_id = current["connection_id"]
             target = store.open_sealed(current["target"], "target", uid, provider, connection_id)
+            if provider == "github" and not providers.github_installation(current["target_id"], target):
+                raise HTTPException(409, "Choose a GitHub account or organization in Connections.")
 
         account = _account(db, uid, provider, connection_id)
         if account["reconnect"]:
@@ -331,16 +324,6 @@ def targets(provider: Provider, connection_id: str, user: CurrentUser, revision:
 @router.post("/api/connections/{provider}/{connection_id}/select")
 def select(provider: Provider, connection_id: str, body: Select, user: CurrentUser, revision: Revision):
     uid = user.id
-    if connection_id == "workspace":
-        if not user.is_owner or body.target_id is not None:
-            raise HTTPException(403, "The project connection is unavailable.")
-        with store.locked(uid, revision) as db:
-            db.execute("DELETE FROM oauth_selections WHERE account_id=%s AND provider=%s", (uid, provider))
-            store.advance(db, uid)
-            return _snapshot(db, uid)
-
-    if not body.target_id:
-        raise HTTPException(422, "Select a target.")
     # Fetch fresh provider data. No repository URLs or target metadata supplied
     # by the browser may enter a connection, even with a valid target ID.
     items = _targets(uid, provider, connection_id, revision)

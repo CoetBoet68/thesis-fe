@@ -260,3 +260,13 @@ dialog.account-dialog {
   color: var(--blue);
   font-weight: 700;
 }
+
+.personal-connections .github-comment-tip {
+  margin-top: 12px;
+}
+.github-comment-tip code {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink);
+  font-size: 12px;
+}

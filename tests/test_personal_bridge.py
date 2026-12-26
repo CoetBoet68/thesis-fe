@@ -28,7 +28,8 @@ class PersonalBridgeTests(base.WorkspaceFixture):
             "X-Workspace-User": self.user.id, "X-Connections-Revision": self.revision,
         })
         self.targets = {
-            "github": {"id": "repo", "label": "team/private", "owner": "team", "repo": "private"},
+            "github": {"id": "installation:23:team", "label": "team · All repositories",
+                       "owner": "team", "installation_id": "23"},
             "jira": {"id": "site", "label": "Office / LAB", "site": "https://office.atlassian.net",
                      "project": "LAB", "cloud_id": str(uuid4())},
             "calendar": {"id": "cal", "label": "Meetings", "calendar_id": "work@example.test",
@@ -76,11 +77,14 @@ class PersonalBridgeTests(base.WorkspaceFixture):
         name = "calendar" if service == "gcal" else service
         self.assertTrue(kwargs["headers"]["X-Provider-Token"] == self.tokens[name])
         target = json.loads(base64.urlsafe_b64decode(kwargs["headers"]["X-Provider-Target"]))
-        fields = {"github": ("owner", "repo"), "jira": ("cloud_id", "project"), "calendar": ("calendar_id",)}
+        fields = {"github": ("owner", "installation_id"), "jira": ("cloud_id", "project"),
+                  "calendar": ("calendar_id",)}
         self.assertEqual(target, {key: self.targets[name][key] for key in fields[name]})
         self.api_calls.append((route, payload))
         data = {
-            "/github/pulls:list": [{"title": "Open", "html_url": "https://github.com/team/private/pull/5"}],
+            "/github/pulls:list": [{"title": "Open", "repo": "private",
+                                    "html_url": "https://github.com/team/private/pull/5"}],
+            "/github/pulls/comments:create": {"body": payload.get("body")},
             "/jira/issues:search": {"issues": [{"key": "LAB-6", "summary": "Task"}]},
             "/gcal/events:list": {"events": [{"id": "event", "summary": "Review"}]},
         }.get(route, {"id": 3})
@@ -103,20 +107,80 @@ class PersonalBridgeTests(base.WorkspaceFixture):
 
     def test_member_write_uses_selection_and_once_only_consent(self):
         self.mapping = {"endpoint": "/github/pulls/comments:create", "repo": "other", "owner": "other",
-                        "pull_number": 3, "body": "Hello"}
-        review = self.stream()[-1]
-        self.assertEqual(review["destination"], "Personal github · team/private")
-        self.assertEqual(review["body"]["owner"], "team")
-        self.assertEqual(review["body"]["repo"], "private")
+                        "pull_number": 9, "body": "Invented"}
+        self.unavailable = "/infer"
+        text = "Hello: café!\n\nTest #99 next."
+        review = self.stream(prompt="Comment on team/private#3: " + text)[-1]
+        self.assertEqual(review["destination"], "Personal github · team · All repositories · team/private#3")
+        self.assertEqual(review["body"], {"owner": "team", "repo": "private", "pull_number": 3, "body": text})
         self.assertFalse(self.api_calls)
         decision = {"token": review["token"], "approve": True}
         result = self.stream("confirm", **decision)
         self.assertEqual(result[-1]["type"], "done")
+        self.assertIn("GitHub confirmed your comment on **team/private#3**", result[-1]["message"]["content"])
         self.assertEqual(self.stream("confirm", **decision)[-1]["type"], "error")
         self.assertEqual(self.api_calls, [(self.mapping["endpoint"], review["body"])])
         self.assertFalse(any(value in json.dumps([review, result, self.messages])
                              for value in self.tokens.values()))
         self.assertEqual(self.client.post("/api/training/bert", json={"prompt": "Hi", "label": "x"}).status_code, 403)
+
+    def test_account_wide_reads_only_narrow_when_a_repository_is_explicit(self):
+        self.mapping = {"endpoint": "/github/pulls:list", "repo": "guessed", "owner": "other",
+                        "installation_id": "42", "state": "open"}
+        for prompt, expected in (
+            ("Which pull requests need my attention?", {"state": "open"}),
+            ("Show open PRs across all repositories", {"state": "open"}),
+            ("Can you list my GitHub PRs?", {"state": "open"}),
+            ("List PRs for review", {"state": "open"}),
+            ("List closed pull requests in TEAM/private", {"state": "closed", "repo": "private"}),
+            ("Show PRs in project-2", {"state": "open", "repo": "project-2"}),
+        ):
+            with self.subTest(prompt=prompt):
+                reply = self.stream(prompt=prompt)[-1]
+                self.assertEqual(reply["type"], "done")
+                self.assertEqual(self.api_calls.pop(), ("/github/pulls:list", {"owner": "team", **expected}))
+        self.assertFalse(self.api_calls)
+
+    def test_get_requires_the_exact_pull_request_in_the_selected_space(self):
+        self.mapping = {"endpoint": "/github/pulls:get", "repo": "guessed", "pull_number": 10}
+        for prompt in ("Show team/private#7", "Get PR #7 in private", "private#7"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (
+                "/github/pulls:get", {"owner": "team", "repo": "private", "pull_number": 7},
+            ))
+        for prompt in ("Show PR 7", "Show other/private#7", "Check my pull request",
+                       "List open PRs in other/private", "Show ../private#7", "Get team/..#7"):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_model_cannot_invent_a_comment_body_or_choose_a_repository(self):
+        self.mapping = {"endpoint": "/github/pulls/comments:create", "repo": "private",
+                        "pull_number": 7, "body": "Guessed"}
+        for prompt in (
+            "Comment on PR 7: Ready.", "Comment on PR#7: Ready.", "Comment on private#7:",
+            "Comment on private#7 saying ok",
+            "Comment on private#7 or private#8: Ready.", "Comment on other/private#7: Ready.",
+            "Comment on team/private#0: Ready.", "Comment on team/..#7: Ready.",
+            "Comment on team/private#7", "Which PR should I comment on?", "Comment on #7: Ready.",
+        ):
+            with self.subTest(prompt=prompt):
+                events = self.stream(prompt=prompt)
+                self.assertEqual(events[-1]["type"], "error")
+                self.assertNotIn("confirm", [event["type"] for event in events])
+        self.assertFalse(self.api_calls)
+
+    def test_bridge_rejects_stale_repository_or_inconsistent_installation_details(self):
+        for target in (
+            {"id": "23:47:team/private", "owner": "team", "repo": "private", "label": "team/private"},
+            {**self.targets["github"], "installation_id": 23},
+            {**self.targets["github"], "installation_id": "55"},
+            {**self.targets["github"], "repo": "private"},
+        ):
+            self.targets["github"] = target
+            self.assertEqual(self.stream(prompt="List open PRs")[-1]["type"], "error")
+            self.assertEqual(self.stream(prompt="Comment on private#7: Ready.")[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
 
     def test_account_session_and_revision_are_bound_to_approval(self):
         self.mapping = {"endpoint": "/jira/issues:create", "summary": "Example", "issuetype": "Task"}
@@ -173,8 +237,9 @@ class PersonalBridgeTests(base.WorkspaceFixture):
 
     def test_write_cannot_silently_change_the_reviewed_target(self):
         self.mapping = {"endpoint": "/github/pulls/comments:create", "pull_number": 2, "body": "Hello"}
-        review = self.stream()[-1]
-        self.targets["github"]["repo"] = "changed"
+        review = self.stream(prompt="Comment on private#2: Hello")[-1]
+        self.assertEqual(review["body"], {"owner": "team", "repo": "private", "pull_number": 2, "body": "Hello"})
+        self.targets["github"]["owner"] = "changed"
         result = self.stream("confirm", token=review["token"], approve=True)
         self.assertEqual(result[-1]["type"], "error")
         self.assertFalse(self.api_calls)
