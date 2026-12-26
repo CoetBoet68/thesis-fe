@@ -167,6 +167,36 @@ def run_shortcut(chat_id: int, shortcut: str):
         yield fail(chat_id, "api", "Live results are unavailable. Try refreshing the overview.")
 
 
+_COMMENT = "/jira/issues/comments:add"
+_COMMENT_PREFIX = re.compile(
+    r"^(?:please\s+)?(?:(?:add|post|leave)\s+(?:a\s+)?)?comment\s+(?:to|on)\s+"
+    r"(?:(?:the\s+)?jira\s+)?(?:(?:issue|ticket)\s+)?",
+    re.I | re.ASCII,
+)
+_COMMENT_FIELDS = re.compile(
+    r"(?P<key>[A-Z][A-Z0-9_]*-[1-9][0-9]*)[ \t]*:\s*(?P<text>.+)",
+    re.I | re.ASCII | re.DOTALL,
+)
+
+
+def requested_mapping(prompt: str, predicted: dict) -> dict | None:
+    """Treat the issue key and text as user input, never generated values."""
+    prefix = _COMMENT_PREFIX.match(prompt)
+    target = prompt[prefix.end():] if prefix else ""
+    jira_target = prefix and (
+        "jira" in prefix[0].lower() or re.match(r"[A-Z][A-Z0-9_]*-\d+", target, re.I | re.ASCII)
+    )
+    if not jira_target and predicted.get("endpoint") != _COMMENT:
+        return predicted
+    fields = _COMMENT_FIELDS.fullmatch(target)
+    if not fields or not fields["text"].strip():
+        return None
+    key = fields["key"].upper()
+    if key.split("-")[0] != (settings.jira_project_key or "").upper():
+        return None
+    return {"endpoint": _COMMENT, "issue_id": key, "body": fields["text"].strip()}
+
+
 def ask(chat_id: int, prompt: str, shortcut: str | None = None):
     try:
         history.create_message(
@@ -213,7 +243,16 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 chat_id, stage, "The mapper could not identify an action. Try a more specific request."
             )
             return
-        endpoint, body = api.prepare_mapping(result.output_json)
+        mapping = requested_mapping(prompt, result.output_json)
+        if mapping is None:
+            example = (settings.jira_project_key or "PROJECT").upper() + "-123"
+            yield fail(
+                chat_id, stage,
+                "Use one issue from this project, then a colon and the exact comment. "
+                f"Try `Comment on {example}: Ready for review.` No changes were made.",
+            )
+            return
+        endpoint, body = api.prepare_mapping(mapping)
         if endpoint in WRITE_ENDPOINTS and public_data(body) != body:
             yield fail(
                 chat_id, stage, "The proposed change contains private fields and cannot be confirmed."
@@ -226,12 +265,14 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 "error": None,
             },
             "mapper": {
-                "mapping": result.output_json,
+                "mapping": mapping,
                 "ref_date": result.ref_date_iso,
                 "latency_seconds": result.latency_seconds,
                 "error": None,
             },
         }
+        if mapping != result.output_json:
+            meta["mapper"]["model_mapping"] = result.output_json
         turn = Turn(chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta)
         if endpoint in WRITE_ENDPOINTS:
             yield line(
@@ -322,6 +363,14 @@ def execute(turn: Turn):
             "latency_seconds": result.latency_seconds,
             "error": None,
         }
+        if turn.endpoint == _COMMENT:
+            key = turn.body["issue_id"]
+            if isinstance(response, dict) and response.get("body") == turn.body["body"]:
+                receipt = f"Jira confirmed your comment on **{key}**."
+            else:
+                receipt = f"Jira accepted the request. Check the comment on **{key}** before retrying."
+            yield finish(turn.chat_id, receipt, turn.meta)
+            return
 
         stage = "llm"
         yield status(stage)

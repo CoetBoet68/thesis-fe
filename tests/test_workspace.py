@@ -34,6 +34,11 @@ with (
     from services.api_client import READ_ENDPOINTS, WRITE_ENDPOINTS
 
 
+COMMENT_ENDPOINT = "/jira/issues/comments:add"
+COMMENT_PROMPT = "Add a comment to Jira issue KAN-5: Verified the live workspace."
+COMMENT_BODY = {"issue_id": "KAN-5", "body": "Verified the live workspace."}
+
+
 def response(payload, status=200):
     result = requests.Response()
     result.status_code = status
@@ -179,8 +184,15 @@ class WorkspaceTests(unittest.TestCase):
                     "calendarId": "other",
                     "attendees": ["other"],
                 }
-                confirm = self.stream()[-1]
+                if endpoint == COMMENT_ENDPOINT:
+                    self.mapping.update(issue_id="KAN-99", body="Invented by the mapper.")
+                    confirm = self.stream(prompt=COMMENT_PROMPT)[-1]
+                else:
+                    confirm = self.stream()[-1]
                 self.assertEqual(confirm["type"], "confirm")
+                if endpoint == COMMENT_ENDPOINT:
+                    self.assertEqual(confirm["endpoint"], COMMENT_ENDPOINT)
+                    self.assertEqual(confirm["body"], COMMENT_BODY)
                 decision = {"token": confirm["token"], "approve": True}
                 self.assertEqual(self.stream("confirm", chat_id=2, **decision)[-1]["type"], "error")
                 self.assertFalse(self.api_calls)
@@ -194,6 +206,68 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertNotIn("attendees", confirm["body"])
                 elif endpoint == "/jira/issues:create":
                     self.assertEqual(confirm["body"]["project"], "KAN")
+
+    def test_jira_comment_preserves_multiline_text_and_normalizes_the_explicit_key(self):
+        self.mapping = {"endpoint": COMMENT_ENDPOINT, "issue_id": "KAN-99", "body": "Model guess"}
+        text = "Verified: café loads. ✅\n\nNext step: check the mobile layout."
+        events = self.stream(prompt=f"Add a comment to Jira issue kan-5: {text}")
+        self.assertFalse(self.api_calls)
+        review = events[-1]
+        self.assertEqual(review["type"], "confirm")
+        self.assertEqual(review["endpoint"], COMMENT_ENDPOINT)
+        expected = {"issue_id": "KAN-5", "body": text}
+        self.assertEqual(review["body"], expected)
+        result = self.stream("confirm", token=review["token"], approve=True)
+        self.assertEqual(result[-1]["type"], "done")
+        self.assertEqual(self.api_calls, [(COMMENT_ENDPOINT, expected)])
+
+    def test_jira_comment_requires_an_unambiguous_scoped_key_and_nonempty_text(self):
+        self.mapping = {"endpoint": COMMENT_ENDPOINT, "issue_id": "KAN-5", "body": "Model guess"}
+        for prompt in (
+            "Should I add a comment to KAN-5?",
+            "Add a comment to Jira issue KAN-5 or KAN-6: Reviewed.",
+            "Please comment on KAN-8 saying it was reviewed.",
+            "Add a comment to the last issue: Reviewed.",
+            "Add a comment to Jira issue KAN-5:   \n",
+            "Add a comment to Jira issue CPG-5: Reviewed.",
+        ):
+            with self.subTest(prompt=prompt):
+                events = self.stream(prompt=prompt)
+                self.assertNotIn("confirm", [event["type"] for event in events])
+                self.assertFalse(self.api_calls)
+
+    def test_cancelled_jira_comment_cannot_be_submitted_later(self):
+        self.mapping = {"endpoint": COMMENT_ENDPOINT, "issue_id": "KAN-99", "body": "Model guess"}
+        review = self.stream(prompt=COMMENT_PROMPT)[-1]
+        self.assertEqual(review["type"], "confirm")
+        self.assertEqual(review["body"], COMMENT_BODY)
+        token = review["token"]
+        self.assertEqual(self.stream("confirm", token=token, approve=False)[-1]["type"], "done")
+        self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_github_comment_preserves_its_own_mapping(self):
+        self.mapping = {
+            "endpoint": "/github/pulls/comments:create",
+            "repo": "thesis-fe",
+            "pull_number": 1,
+            "body": "Ready.",
+        }
+        review = self.stream(prompt="Comment on PR 1 in thesis-fe: Ready.")[-1]
+        self.assertEqual(review["type"], "confirm")
+        self.assertEqual(review["endpoint"], self.mapping["endpoint"])
+        self.assertFalse(self.api_calls)
+
+    def test_explicit_jira_comment_overrides_an_unrelated_action(self):
+        self.mapping = {"endpoint": "/gcal/events:create", "summary": "Wrong action"}
+        review = self.stream(prompt=COMMENT_PROMPT)[-1]
+        self.assertEqual(review["endpoint"], COMMENT_ENDPOINT)
+        self.assertEqual(review["body"], COMMENT_BODY)
+        saved = self.stream("confirm", token=review["token"], approve=False)[-1]
+        trace = saved["message"]["meta"]["mapper"]
+        self.assertEqual(trace["model_mapping"], self.mapping)
+        self.assertEqual(trace["mapping"]["body"], COMMENT_BODY["body"])
+        self.assertFalse(self.api_calls)
 
     def test_reject_expire_and_race(self):
         self.mapping = {"endpoint": "/jira/issues:create", "summary": "Example", "issuetype": "Task"}
