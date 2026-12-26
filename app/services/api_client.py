@@ -7,16 +7,20 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import auth
 import connections
 import requests
-from config import settings
+from config import PROVIDER_API_ORIGIN, settings
 from fastapi import HTTPException
 from models import ApiCallResult
 from requests.auth import HTTPBasicAuth
+
+TLS_CA = "/run/assistant-api-tls/ca.crt"
+TLS_CLIENT = ("/run/assistant-api-tls/tls.crt", "/run/assistant-api-tls/tls.key")
 
 READ_ENDPOINTS = frozenset(
     {
@@ -65,10 +69,7 @@ class Scope:
             if len(rows) != 1 or rows[0]["reconnect"]:
                 continue
             account = rows[0]
-            if account["id"] == "workspace":
-                if not user.is_owner or user.id != auth.OWNER_ID:
-                    continue
-            elif not provider["configured"] or not account["target"]:
+            if not provider["configured"] or not account["target"] or account["id"] == "workspace":
                 continue
             selected[provider["provider"]] = account
         return cls(user.id, snapshot["revision"], selected, session)
@@ -86,45 +87,39 @@ def _provider(endpoint: str) -> str:
     return "calendar" if name == "gcal" else name
 
 
-def _resolve(provider: str) -> dict | None:
+def _resolve(provider: str) -> dict:
     scope = provider_scope.get()
     account = scope.accounts.get(provider)
     if not account:
         raise Unavailable("Connect this provider and select a destination first.")
-    # Check the revision under the database lock even for workspace selections.
     try:
         current = connections.get_active(scope.user_id, provider, scope.revision)
     except HTTPException:
         raise Unavailable("This connection changed or is unavailable. Check Connections.") from None
-    if account["id"] == "workspace" and scope.user_id == auth.OWNER_ID and current is None:
-        return None
-    if not current or account["id"] == "workspace" or current["target"]["id"] != account["target"]["id"]:
+    if not current or not current.get("target") or current["target"]["id"] != account["target"]["id"]:
         raise Unavailable("The selected destination changed. Check Connections.")
     return current
 
 
-def target_for(provider: str) -> dict | None:
-    active = _resolve(provider)
-    return active["target"] if active is not None else None
+def target_for(provider: str) -> dict:
+    return _resolve(provider)["target"]
 
 
 def jira_project() -> str:
-    target = target_for("jira")
-    return (target["project"] if target is not None else settings.jira_project_key or "").upper()
+    return target_for("jira")["project"].upper()
 
 
-def destination(endpoint: str, body: dict) -> str:
-    provider = _provider(endpoint)
-    account = provider_scope.get().accounts[provider]
-    if account["id"] != "workspace":
-        label = account["target"]["label"]
-    elif provider == "github":
-        label = body["owner"] + "/" + (body.get("repo") or "GitHub")
-    elif provider == "jira":
-        label = settings.jira_project_key
-    else:
-        label = "Project calendar"
-    return f"{account['label']} · {label}"
+def destination(endpoint: str) -> str:
+    account = provider_scope.get().accounts[_provider(endpoint)]
+    return f"{account['label']} · {account['target']['label']}"
+
+
+def _tls_files_present() -> bool:
+    # Check at call time so a missing or rotating Secret cannot break app startup.
+    try:
+        return all(Path(path).is_file() for path in (TLS_CA, *TLS_CLIENT))
+    except OSError:
+        return False
 
 
 def _personal_headers(provider: str, connection: dict) -> dict[str, str]:
@@ -140,22 +135,22 @@ def _personal_headers(provider: str, connection: dict) -> dict[str, str]:
 
 class ApiClient:
     def __init__(self) -> None:
-        self.base_url = settings.api_base_url.rstrip("/")
+        self.base_url = settings.api_base_url
         self.timeout = settings.request_timeout_seconds
         self.auth = None
         if settings.api_basic_user and settings.api_basic_password:
             self.auth = HTTPBasicAuth(settings.api_basic_user, settings.api_basic_password)
 
-    def _apply_domain_defaults(self, endpoint: str, body: dict, target: dict | None) -> dict:
+    def _apply_target(self, endpoint: str, body: dict, target: dict) -> dict:
         normalized = dict(body)
         if endpoint.startswith("/gcal/"):
-            calendar = target["calendar_id"] if target is not None else settings.gcal_calendar_id
+            calendar = target["calendar_id"]
             if not calendar:
                 raise Unavailable("Select a calendar in Connections.")
             normalized["calendarId"] = calendar
             normalized.pop("location", None)
             normalized.pop("attendees", None)
-            if target is not None and endpoint in WRITE_ENDPOINTS:
+            if endpoint in WRITE_ENDPOINTS:
                 if target.get("writable") is not True:
                     raise Unavailable("This calendar is read-only. Select a writable calendar.")
                 for key in ("start", "end"):
@@ -168,15 +163,14 @@ class ApiClient:
                         normalized[key] = when.replace(tzinfo=zone).isoformat()
 
         if endpoint.startswith("/github/"):
-            owner = target["owner"] if target is not None else settings.github_owner
+            owner = target["owner"]
             if not owner:
                 raise Unavailable("Select a GitHub repository in Connections.")
             normalized["owner"] = owner
-            if target is not None:
-                normalized["repo"] = target["repo"]
+            normalized["repo"] = target["repo"]
 
         if endpoint.startswith("/jira/"):
-            project = target["project"] if target is not None else settings.jira_project_key
+            project = target["project"]
             if endpoint == "/jira/issues:create":
                 if not project:
                     raise Unavailable("Select a Jira project in Connections.")
@@ -185,7 +179,7 @@ class ApiClient:
                     "issuetype": (normalized.get("issuetype") or "").strip(),
                     "project": project,
                 }
-            elif target is not None:
+            else:
                 normalized.pop("jql", None)
                 normalized.pop("cloud_id", None)
                 normalized.pop("project", None)
@@ -199,36 +193,49 @@ class ApiClient:
         endpoint = mapping.get("endpoint")
         provider = _provider(endpoint)
         current = _resolve(provider)
-        target = current["target"] if current is not None else None
         body = {k: v for k, v in mapping.items() if k != "endpoint"}
-        return endpoint, self._apply_domain_defaults(endpoint, body, target), current
+        return endpoint, self._apply_target(endpoint, body, current["target"]), current
 
     def prepare_mapping(self, mapping_json: dict) -> tuple[str, dict]:
         endpoint, body, _ = self._prepare(mapping_json)
         return endpoint, body
 
     def call_from_mapping(self, mapping_json: dict) -> ApiCallResult:
+        if self.base_url != PROVIDER_API_ORIGIN or not self.auth or not _tls_files_present():
+            raise Unavailable("The secure integration service is unavailable.")
         endpoint, body, current = self._prepare(mapping_json)
         if endpoint in WRITE_ENDPOINTS and mapping_json != {"endpoint": endpoint, **body}:
             raise Unavailable("The proposed action changed. Review it again before submitting.")
         provider = _provider(endpoint)
-        full_url = self.base_url + ("/personal" if current is not None else "") + endpoint
-        headers = {"Content-Type": "application/json"}
-        if current is not None:
-            if not self.auth:
-                raise Unavailable("The integration service is unavailable.")
-            headers.update(_personal_headers(provider, current))
+        full_url = PROVIDER_API_ORIGIN + "/personal" + endpoint
+        headers = {"Content-Type": "application/json", **_personal_headers(provider, current)}
 
         start = time.perf_counter()
-        with requests.Session() as session:
-            session.trust_env = False
-            resp = session.post(
-                full_url, json=body, headers=headers, timeout=self.timeout, auth=self.auth,
-                allow_redirects=False,
-            )
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                resp = session.post(
+                    full_url,
+                    json=body,
+                    headers=headers,
+                    auth=self.auth,
+                    timeout=self.timeout,
+                    verify=TLS_CA,
+                    cert=TLS_CLIENT,
+                    allow_redirects=False,
+                )
+        except requests.exceptions.SSLError:
+            raise Unavailable("The secure integration connection could not be verified.") from None
+        except requests.RequestException:
+            raise
+        except OSError:
+            # The mounted certificate files can change between the check and handshake.
+            raise Unavailable("The secure integration service is unavailable.") from None
         latency = time.perf_counter() - start
+        if 300 <= resp.status_code < 400:
+            raise Unavailable("The integration service returned an unexpected redirect.")
 
-        if (current is not None and resp.status_code == 401
+        if (resp.status_code == 401
                 and not resp.headers.get("WWW-Authenticate", "").lower().startswith("basic")):
             scope = provider_scope.get()
             try:
@@ -239,7 +246,7 @@ class ApiClient:
             resp_json: Any = resp.json() if 200 <= resp.status_code < 300 else {}
         except ValueError:
             resp_json = {}
-        if current is not None and headers["X-Provider-Token"] in json.dumps(resp_json):
+        if headers["X-Provider-Token"] in json.dumps(resp_json):
             raise Unavailable("The integration returned an invalid response.")
         return ApiCallResult(
             endpoint=endpoint,

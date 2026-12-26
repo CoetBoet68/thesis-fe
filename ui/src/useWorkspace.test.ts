@@ -32,7 +32,7 @@ async function setup(respond: (path: string) => Response | Promise<Response>) {
     if (path === 'GET /api/overview') return Response.json(summary)
     return respond(path)
   })
-  const { result } = renderHook(useWorkspace, { wrapper: StrictMode })
+  const { result } = renderHook(() => useWorkspace(true, 'alex', 'version-1'), { wrapper: StrictMode })
   await waitFor(() => expect(result.current.loadingChats || result.current.loadingOverview).toBe(false))
   return { result, calls }
 }

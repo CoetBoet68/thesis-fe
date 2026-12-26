@@ -69,7 +69,6 @@ function AccountRow({
   const [selected, setSelected] = useState('')
   const [fetching, setFetching] = useState(false)
   const noun = nouns[source]
-  const workspace = account.id === 'workspace'
   const configured = connections.provider(source)?.configured
   const active = selectedAccount(connections.provider(source)) === account
   const disabled = locked || connections.pending
@@ -97,11 +96,9 @@ function AccountRow({
         )}
       </div>
       <p>
-        {workspace
-          ? 'Workspace defaults'
-          : account.reconnect
-            ? 'Reconnect to restore access.'
-            : (account.target?.label ?? 'Choose a ' + noun + ' to start using this account.')}
+        {account.reconnect
+          ? 'Reconnect to restore access.'
+          : (account.target?.label ?? 'Choose a ' + noun + ' to start using this account.')}
       </p>
       {unlink ? (
         <div className="unlink-review">
@@ -179,7 +176,7 @@ function AccountRow({
         </form>
       ) : (
         <div className="link-actions">
-          {account.reconnect && configured && !workspace && (
+          {account.reconnect && configured && (
             <button
               type="button"
               className="soft"
@@ -189,7 +186,7 @@ function AccountRow({
               Reconnect <ArrowUpRight size={14} />
             </button>
           )}
-          {!active && !account.reconnect && (workspace || (configured && account.target)) && (
+          {!active && !account.reconnect && configured && account.target && (
             <button
               type="button"
               className="primary"
@@ -199,27 +196,25 @@ function AccountRow({
               Use account
             </button>
           )}
-          {!workspace && configured && !account.reconnect && (
+          {configured && !account.reconnect && (
             <button type="button" className="soft" disabled={disabled} onClick={() => void discover()}>
               {fetching ? <LoaderCircle size={15} className="spin" /> : <ChevronDown size={15} />}
               {account.target ? 'Change ' : 'Choose '}
               {noun}
             </button>
           )}
-          {!workspace && (
-            <button
-              type="button"
-              className="unlink-button"
-              disabled={disabled}
-              onClick={() => {
-                connections.clearNotice()
-                setUnlink(true)
-              }}
-            >
-              <Unlink size={14} />
-              Disconnect
-            </button>
-          )}
+          <button
+            type="button"
+            className="unlink-button"
+            disabled={disabled}
+            onClick={() => {
+              connections.clearNotice()
+              setUnlink(true)
+            }}
+          >
+            <Unlink size={14} />
+            Disconnect
+          </button>
         </div>
       )}
     </section>
@@ -244,7 +239,6 @@ export function Settings({
   const { pending, loading, notice, error } = connections
   const provider = connections.provider(source)
   const installUrl = githubInstallation(provider)
-  const hasPersonal = provider?.accounts.some((account) => account.id !== 'workspace')
 
   return (
     <>
@@ -331,7 +325,7 @@ export function Settings({
                   onClick={() => void connections.run(source, 'start')}
                 >
                   <Link2 size={16} />
-                  {hasPersonal
+                  {provider.accounts.length > 0
                     ? 'Connect another ' + providers[source] + ' account'
                     : 'Connect ' + providers[source]}
                   <ArrowUpRight size={16} />

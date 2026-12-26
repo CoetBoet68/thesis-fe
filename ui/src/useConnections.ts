@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { request } from './api'
 import { providers, sources, type Source } from './Overview'
-import type { User } from './Account'
 
 export type Target = { id: string; label: string }
 export type LinkedAccount = Target & { active: boolean; target: Target | null; reconnect: boolean }
@@ -21,7 +20,12 @@ function target(value: unknown): value is Target {
   return typeof id === 'string' && !!id.trim() && typeof label === 'string' && !!label.trim()
 }
 
-export function parseConnections(value: unknown, owner: boolean): Snapshot {
+// Reject retired shared-account records even when served by an outdated bridge.
+function personalId(id: string) {
+  return id !== 'workspace' && /^[A-Za-z0-9_-]+$/.test(id)
+}
+
+export function parseConnections(value: unknown): Snapshot {
   const snapshot = value as Snapshot
   if (
     typeof snapshot?.revision !== 'string' ||
@@ -39,11 +43,10 @@ export function parseConnections(value: unknown, owner: boolean): Snapshot {
       entry.accounts.some(
         (item) =>
           !target(item) ||
-          !/^[A-Za-z0-9_-]+$/.test(item.id) ||
+          !personalId(item.id) ||
           typeof item.active !== 'boolean' ||
           typeof item.reconnect !== 'boolean' ||
-          (item.target !== null && !target(item.target)) ||
-          (item.id === 'workspace' && (!owner || item.target !== null)),
+          (item.target !== null && !target(item.target)),
       ) ||
       entry.accounts.filter((account) => account.active).length > 1 ||
       new Set(entry.accounts.map((account) => account.id)).size !== entry.accounts.length
@@ -54,8 +57,9 @@ export function parseConnections(value: unknown, owner: boolean): Snapshot {
 }
 
 export function selectedAccount(provider?: Provider) {
-  return provider?.accounts.find(
-    (a) => a.active && !a.reconnect && ((provider.configured && a.target) || a.id === 'workspace'),
+  if (!provider?.configured) return
+  return provider.accounts.find(
+    (account) => personalId(account.id) && account.active && !account.reconnect && account.target,
   )
 }
 
@@ -107,7 +111,7 @@ function callback() {
 }
 
 type Notice = { error: boolean; message: string }
-export function useConnections(user: User) {
+export function useConnections(userId: string) {
   const [returned] = useState(callback)
   const [data, setData] = useState<Snapshot | null>(null)
   const [error, setError] = useState('')
@@ -122,8 +126,6 @@ export function useConnections(user: User) {
   )
   const read = useRef<AbortController | null>(null)
   const write = useRef<AbortController | null>(null)
-  const userId = user.id
-  const owner = user.is_owner
 
   const load = useCallback(async () => {
     if (write.current) return
@@ -133,7 +135,7 @@ export function useConnections(user: User) {
     setLoading(true)
     try {
       const response = await request('/connections', 'GET', undefined, signal, { userId })
-      const snapshot = parseConnections(await response.json().catch(() => null), owner)
+      const snapshot = parseConnections(await response.json().catch(() => null))
       if (!signal.aborted) {
         setData(snapshot)
         setError('')
@@ -146,7 +148,7 @@ export function useConnections(user: User) {
     } finally {
       if (!signal.aborted) setLoading(false)
     }
-  }, [userId, owner])
+  }, [userId])
 
   useEffect(() => {
     if (!returned) return
@@ -201,9 +203,8 @@ export function useConnections(user: User) {
     if (!data || write.current) return
     const provider = data.providers.find((row) => row.provider === source)!
     if (action === 'start' ? !provider.configured : !account || !provider.accounts.includes(account)) return
-    if (!provider.configured && account?.id !== 'workspace' && action !== 'unlink') return
-    if (account?.id === 'workspace' && action !== 'select') return
-    if (action === 'select' && account?.id !== 'workspace' && !targetId) return
+    if (!provider.configured && action !== 'unlink') return
+    if (action === 'select' && !targetId?.trim()) return
     const controller = (write.current = new AbortController())
     const { signal } = controller
     read.current?.abort()
@@ -213,7 +214,7 @@ export function useConnections(user: User) {
     let selectionSaved = false
     const base = '/connections/' + source + '/' + (account ? encodeURIComponent(account.id) : 'start')
     const path = action === 'select' || action === 'targets' ? base + '/' + action : base
-    const body = action === 'unlink' ? undefined : action === 'select' ? { target_id: targetId ?? null } : {}
+    const body = action === 'unlink' ? undefined : action === 'select' ? { target_id: targetId } : {}
     try {
       const response = await request(path, action === 'unlink' ? 'DELETE' : 'POST', body, signal, {
         userId,
@@ -227,7 +228,7 @@ export function useConnections(user: User) {
         if (!Array.isArray(result?.targets) || !result.targets.every(target)) throw new Error(invalid)
         return result.targets
       } else {
-        const updated = action === 'select' ? parseConnections(result, owner) : null
+        const updated = action === 'select' ? parseConnections(result) : null
         setData(updated)
         selectionSaved = !!updated
         setNotice({

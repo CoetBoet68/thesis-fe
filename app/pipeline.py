@@ -290,7 +290,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             yield line(
                 {
                     "type": "confirm",
-                    "destination": public_data(destination(endpoint, body)),
+                    "destination": public_data(destination(endpoint)),
                     "token": pending.add(turn),
                     "endpoint": endpoint,
                     "body": public_data(body),

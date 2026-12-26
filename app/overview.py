@@ -6,7 +6,6 @@ from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
-from config import settings
 from services import ApiClient
 from services.api_client import READ_ENDPOINTS, jira_project, provider_scope, target_for
 
@@ -81,8 +80,7 @@ def _read(mapping, key):
     if not isinstance(rows, list):
         raise ValueError("Invalid overview result")
     if key == "issues":
-        target = target_for("jira")
-        site = target["site"] if target is not None else settings.jira_base_url.rstrip("/")
+        site = target_for("jira")["site"]
         return result, [_jira(row, site) for row in rows[:5]]
     if key == "events":
         return result, [_event(row) for row in rows[:5]]
@@ -102,13 +100,7 @@ def _sources() -> dict:
             {"endpoint": "/jira/issues:search", "maxResults": 5, "issue_types": ["Task"]}, "issues",
         )
     if "github" in accounts:
-        pulls = {"endpoint": "/github/pulls:list", "state": "open", "per_page": 5}
-        if accounts["github"]["id"] == "workspace":
-            for repo in ("thesis-fe", "thesis-bert"):
-                sources[repo] = ({**pulls, "repo": repo}, None)
-        else:
-            # Personal repository selection is resolved by ApiClient under the revision lock.
-            sources["github"] = (pulls, None)
+        sources["github"] = ({"endpoint": "/github/pulls:list", "state": "open", "per_page": 5}, None)
     if "calendar" in accounts:
         now = datetime.now(timezone.utc)
         sources["calendar"] = (
@@ -134,20 +126,11 @@ def overview() -> dict:
     results = {"jira": None, "github": None, "calendar": None}
     for name, job in jobs.items():
         results[name] = job.result()[1] if job in done and not job.exception() else None
-    # Interleave the two project repositories when the workspace selection is active.
-    frontend = results.pop("thesis-fe", None)
-    bert = results.pop("thesis-bert", None)
-    if frontend is not None or bert is not None:
-        results["github"] = [
-            rows[index] for index in range(5) for rows in (frontend, bert) if rows and index < len(rows)
-        ][:5]
     return results
 
 
 def shortcut_read(shortcut: str):
-    sources = _sources()
-    source = "thesis-fe" if shortcut == "github" and "thesis-fe" in sources else shortcut
-    return _read(*sources[source])
+    return _read(*_sources()[shortcut])
 
 
 def _plain(text: str) -> str:
@@ -178,7 +161,7 @@ def _event_time(row: dict) -> str:
         return "Time unavailable"
 
 
-def shortcut_markdown(shortcut: str, items: list[dict], repo: str = "thesis-fe") -> str:
+def shortcut_markdown(shortcut: str, items: list[dict], repo: str = "") -> str:
     project = _plain(jira_project()) if shortcut == "jira" else ""
     repo = _plain(repo)
     heading, empty = {

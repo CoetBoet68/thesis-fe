@@ -45,8 +45,7 @@ CREATE TABLE IF NOT EXISTS oauth_connections (
     PRIMARY KEY (account_id, provider, id),
     UNIQUE (account_id, provider, subject_digest)
 );
--- A missing selection means the owner's original project account. A present
--- selection with a null connection means explicitly disconnected, even for the owner.
+-- Both a missing selection and a null connection denote a disconnected account.
 CREATE TABLE IF NOT EXISTS oauth_selections (
     account_id uuid NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
     provider text NOT NULL,

@@ -59,9 +59,15 @@ async function workspace(routes: Record<string, () => Response> = {}, owner = tr
         providers: ['jira', 'github', 'calendar'].map((provider) => ({
           provider,
           configured: true,
-          accounts: owner
-            ? [{ id: 'workspace', label: 'Workspace', active: true, reconnect: false, target: null }]
-            : [],
+          accounts: [
+            {
+              id: 'alex-' + provider,
+              label: 'Alex',
+              active: true,
+              reconnect: false,
+              target: { id: provider + '-target', label: 'Personal ' + provider },
+            },
+          ],
         })),
       }),
     'GET /api/overview': () => Response.json(empty),
@@ -189,7 +195,7 @@ it('shows live progress, locks navigation, and replaces the partial reply on com
 it.each([true, false])(
   'keeps a proposed change pending until the user decides (approve=%s)',
   async (approve) => {
-    const outcome = approve ? 'Created KAN-42' : 'Cancelled safely'
+    const outcome = approve ? 'Created WEB-42' : 'Cancelled safely'
     const { user, changes, calls, requests } = await workspace({
       'POST /api/chats/8/ask': () =>
         stream({
@@ -197,7 +203,7 @@ it.each([true, false])(
           endpoint: '/jira/issues:create',
           token: 'synthetic-once',
           destination: 'Alex · Product backlog',
-          body: { project: 'KAN', summary: 'Review accessibility' },
+          body: { project: 'WEB', summary: 'Review accessibility' },
         }),
       'POST /api/chats/8/confirm': () =>
         stream({
@@ -267,23 +273,23 @@ it('distinguishes empty feeds from unavailable feeds and restores results on ret
   await user.click(button(/Try again/))
   await screen.findByText(/No open pull requests/)
   data = {
-    jira: [{ id: 'KAN-8', title: 'Review scope', status: 'Open', url: null }],
+    jira: [{ id: 'WEB-8', title: 'Review scope', status: 'Open', url: null }],
     github: [
       {
-        id: 'thesis-fe#1',
+        id: 'frontend#1',
         title: 'Review UI',
         status: 'open',
-        url: 'https://github.com/example/thesis-fe/pull/1',
+        url: 'https://github.com/example/frontend/pull/1',
       },
     ],
     calendar: [{ id: 'event', title: 'Writing day', status: 'confirmed', url: null, start: '2026-03-04' }],
   }
   await user.click(button('Refresh'))
-  const link = await screen.findByRole('link', { name: /thesis-fe#1.*Review UI/ })
+  const link = await screen.findByRole('link', { name: /frontend#1.*Review UI/ })
   expect(link.getAttribute('href')).toBe(data.github![0].url)
   expect(screen.getByText('All day')).toBeTruthy()
   await user.click(feed.getByRole('button', { name: /Jira issues/ }))
-  expect(screen.getByText('KAN-8')).toBeTruthy()
+  expect(screen.getByText('WEB-8')).toBeTruthy()
   expect(screen.queryByText('Review UI')).toBeNull()
   expect(changes()).toEqual([])
 })
@@ -329,13 +335,19 @@ it('uses the account name and opens the signed-in settings', async () => {
   expect(changes()).toEqual([])
 })
 
-it('does not request the owner overview or offer shared providers to members', async () => {
-  const { calls } = await workspace({}, false)
-  expect(screen.getByText('Private meeting notes')).toBeTruthy()
-  expect(screen.queryByRole('switch')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Suggest Jira issues' })).toBeNull()
-  expect(calls.map((c) => c.route).sort()).toEqual(['GET /api/chats', 'GET /api/connections'])
-})
+it.each([true, false])(
+  'keeps unlinked profiles on private notes without provider defaults (owner=%s)',
+  async (owner) => {
+    const { calls, user } = await workspace({ 'GET /api/connections': () => linked('initial', []) }, owner)
+    expect(await screen.findByText('Private meeting notes')).toBeTruthy()
+    expect(!!screen.queryByRole('switch')).toBe(owner)
+    expect(screen.queryByRole('button', { name: /Suggest/ })).toBeNull()
+    expect(calls.map((c) => c.route).sort()).toEqual(['GET /api/chats', 'GET /api/connections'])
+    await user.click(screen.getByTitle('GitHub connections'))
+    expect(screen.getByText('No GitHub account linked.')).toBeTruthy()
+    expect(screen.queryByText(/workspace defaults|project connection|use account/i)).toBeNull()
+  },
+)
 
 const first = {
   id: 'a',
@@ -551,27 +563,39 @@ it('blocks requests when the connection state is unverifiable and recovers on re
   expect(changes()).toHaveLength(0)
 })
 
-it('switches back to the owner project without offering to discover or unlink it', async () => {
-  const project = {
-    id: 'workspace',
-    label: 'Project connection',
-    active: false,
-    reconnect: false,
-    target: null,
-  }
+it.each([true, false])(
+  'rejects stale shared connections and never uses their data (owner=%s)',
+  async (owner) => {
+    const { user, calls, changes } = await workspace(
+      {
+        'GET /api/connections': () =>
+          linked('r1', [{ ...first, id: 'workspace', label: 'Project connection', target: null }]),
+      },
+      owner,
+    )
+    await screen.findByRole('alert')
+    expect(message().disabled).toBe(true)
+    expect(calls.map((call) => call.route)).not.toContain('GET /api/overview')
+    await user.click(screen.getByTitle('GitHub connections'))
+    expect(screen.queryByText(/project connection|workspace defaults|use account/i)).toBeNull()
+    expect(changes()).toHaveLength(0)
+  },
+)
+
+it('offers a switch only for a personal account with a concrete target', async () => {
+  const saved = { ...second, target: { id: 'r2', label: 'test/mobile' } }
   const { user, changes } = await workspace({
-    'GET /api/connections': () => linked('r1', [project, first]),
-    'POST /api/connections/github/workspace/select': () =>
-      linked('r2', [{ ...project, active: true }, second]),
+    'GET /api/connections': () => linked('r1', [first, saved]),
+    'POST /api/connections/github/b/select': () =>
+      linked('r2', [
+        { ...first, active: false },
+        { ...saved, active: true },
+      ]),
   })
   await user.click(screen.getByTitle('GitHub connections'))
-  expect(row('Project connection').getAllByRole('button')).toHaveLength(1)
-  await user.click(row('Project connection').getByText('Use account'))
-  await waitFor(() => expect(row('Project connection').getByText('Active')).toBeTruthy())
-  expect(row('Project connection').queryByRole('button')).toBeNull()
-  expect(changes()).toEqual([
-    { route: 'POST /api/connections/github/workspace/select', body: { target_id: null } },
-  ])
+  await user.click(row('Personal').getByText('Use account'))
+  await waitFor(() => expect(row('Personal').getByText('Active')).toBeTruthy())
+  expect(changes()).toEqual([{ route: 'POST /api/connections/github/b/select', body: { target_id: 'r2' } }])
 })
 
 it('requires a new grant for an expired connection and explains service-specific revocation', async () => {

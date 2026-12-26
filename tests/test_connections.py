@@ -250,17 +250,19 @@ class ConnectionTests(unittest.TestCase):
             self.exchange.assert_called_once()
 
     def test_fresh_revision_is_required_after_changes_during_authorization(self):
+        cid = self.link(self.owner)
+        self.exchange.reset_mock()
         grant = self.start(self.owner)
-        selected = self.change(self.owner, "workspace/select", {"target_id": None})
-        self.assertEqual(selected.status_code, 200)
+        self.select(self.owner, cid)
         self.assertEqual(self.owner.post(BASE + "/github/finish", json=grant).status_code, 409)
         self.exchange.assert_not_called()
 
-    def test_missing_encryption_key_keeps_project_mode_but_blocks_personal_credentials(self):
+    def test_missing_encryption_key_disables_connections_for_every_account(self):
         with patch.dict(os.environ, CONNECTIONS_KEY=""):
             connections.init_connections()
         self.assertTrue(all(not item["configured"] for item in self.snapshot(self.owner)["providers"]))
-        self.assertEqual(self.accounts(self.owner)[0]["id"], "workspace")
+        self.assertEqual(self.accounts(self.owner), [])
+        self.assertEqual(self.change(self.owner, "start", {}).status_code, 503)
         self.assertEqual(self.change(self.member, "start", {}).status_code, 503)
         self.assertIsNone(connections.get_active(self.member_id, "github", "initial"))
         self.authorize.assert_not_called()
@@ -284,16 +286,17 @@ class ConnectionTests(unittest.TestCase):
 
     def test_owner_selection_and_unlink_never_silently_restore_legacy(self):
         self.assertEqual(self.snapshot(self.owner)["revision"], "initial")
-        (legacy,) = self.accounts(self.owner)
-        self.assertTrue(legacy["active"])
-        self.assertEqual(legacy["id"], "workspace")
+        self.assertEqual(self.accounts(self.owner), [])
         self.assertEqual(self.accounts(self.member), [])
         cid = self.link(self.owner)
-        self.assertTrue(self.accounts(self.owner)[0]["active"])
-        self.assertFalse(self.accounts(self.owner)[1]["active"])
+        (personal,) = self.accounts(self.owner)
+        self.assertFalse(personal["active"])
+        self.assertEqual(personal["id"], cid)
         self.assertEqual(self.change(self.member, cid + "/targets").status_code, 404)
         self.assertEqual(self.change(self.member, cid, method="DELETE").status_code, 404)
-        self.assertEqual(self.change(self.member, "workspace/select", {"target_id": None}).status_code, 403)
+        for user in (self.owner, self.member):
+            self.assertEqual(self.change(user, "workspace/select", {"target_id": None}).status_code, 422)
+            self.assertEqual(self.change(user, "workspace/select", {"target_id": TARGET["id"]}).status_code, 404)
         self.assertEqual(self.change(self.owner, "workspace/targets").status_code, 404)
         self.assertEqual(self.change(self.owner, "workspace", method="DELETE").status_code, 404)
         targets = self.change(self.owner, cid + "/targets").json()
@@ -316,8 +319,9 @@ class ConnectionTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as stale:
             connections.get_active(auth.OWNER_ID, "github", revision)
         self.assertEqual(stale.exception.status_code, 409)
-        self.assertEqual(self.change(self.owner, "workspace/select", {"target_id": None}).status_code, 200)
-        self.assertTrue(self.accounts(self.owner)[0]["active"])
+        self.assertEqual(self.accounts(self.owner), [])
+        current = self.snapshot(self.owner)["revision"]
+        self.assertIsNone(connections.get_active(auth.OWNER_ID, "github", current))
 
     def test_multiple_connections_and_stale_mutations(self):
         first = self.link(self.member)
@@ -370,6 +374,5 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(stale.exception.status_code, 409)
         self.assertFalse(any(a["reconnect"] for a in self.accounts(self.owner)))
         connections.mark_reconnect(auth.OWNER_ID, "github", current)
-        legacy, personal = self.accounts(self.owner)
-        self.assertFalse(legacy["active"])
+        (personal,) = self.accounts(self.owner)
         self.assertTrue(personal["reconnect"])

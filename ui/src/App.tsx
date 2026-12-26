@@ -198,7 +198,7 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
 }
 
 function WorkspacePage({ user, signOut }: { user: User; signOut: () => Promise<void> }) {
-  const links = useConnections(user)
+  const links = useConnections(user.id)
   const revision = links.data?.revision
   const available = sources.filter((source) => selectedAccount(links.provider(source)))
   const connected = available.length > 0
