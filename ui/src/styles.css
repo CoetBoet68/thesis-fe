@@ -1317,6 +1317,5 @@ dialog p {
   }
 }
 
-.account-dialog { width: min(475px, 94vw); max-height: 92dvh; }
 .member-help { padding: 32px 4px; }
 .member-help p { color: var(--muted); margin: 12px 0 20px; font-size: 15px; line-height: 1.6; }

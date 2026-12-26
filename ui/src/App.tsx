@@ -19,14 +19,16 @@ import { useWorkspace, type Workspace } from './useWorkspace'
 import { Landscape } from './Landscape'
 import { Conversation } from './Conversation'
 import { Brand, Digest, providers, sources, type Source } from './Overview'
-import { AccountSettings, type User } from './Account'
+import type { User } from './Account'
+import { Settings } from './Connections'
+import { selectedAccount, useConnections } from './useConnections'
 import type { Chat } from './api'
 
-type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'account' }
+type Modal = { type: 'edit' | 'delete'; chat: Chat } | { type: 'account'; source?: Source }
 type Editor = RefObject<HTMLTextAreaElement | null>
 const examples = {
-  jira: ['Jira issues', 'Show me the latest Jira tasks in project KAN.'],
-  github: ['Pull requests', 'List open pull requests in the thesis-fe repository.'],
+  jira: ['Jira issues', 'Show me the latest issues in my selected Jira project.'],
+  github: ['Pull requests', 'List open pull requests in my selected repository.'],
   calendar: ['My schedule', 'What meetings do I have in the next 7 days?'],
 }
 
@@ -34,17 +36,19 @@ function Composer({
   w,
   editor,
   draft,
-  connected,
+  available,
+  ready,
   change,
 }: {
   w: Workspace
   editor: Editor
   draft: string
-  connected: boolean
+  available: Source[]
+  ready: boolean
   change: (v: string) => void
 }) {
   const [shortcut, setShortcut] = useState<Source>()
-  const locked = w.busy || w.loadingMessages || !!w.confirmation
+  const locked = !ready || w.busy || w.loadingMessages || !!w.confirmation
   useLayoutEffect(() => {
     const input = editor.current
     if (input) {
@@ -80,7 +84,7 @@ function Composer({
         ref={editor}
         rows={1}
         placeholder={
-          connected
+          available.length
             ? 'Ask about your issues, pull requests or meetings…'
             : 'Paste your meeting notes for a private summary…'
         }
@@ -99,22 +103,21 @@ function Composer({
         }}
       />
       <div className="tools">
-        {connected &&
-          sources.map((key) => (
-            <button
-              type="button"
-              className="suggest"
-              aria-pressed={key === shortcut && draft === examples[key][1]}
-              key={key}
-              title={examples[key][1]}
-              aria-label={'Suggest ' + examples[key][0]}
-              disabled={locked || draft.length + examples[key][1].length + 1 > 16000}
-              onClick={() => insert(key)}
-            >
-              <Brand name={key} />
-              <span>{examples[key][0]}</span>
-            </button>
-          ))}
+        {available.map((key) => (
+          <button
+            type="button"
+            className="suggest"
+            aria-pressed={key === shortcut && draft === examples[key][1]}
+            key={key}
+            title={examples[key][1]}
+            aria-label={'Suggest ' + examples[key][0]}
+            disabled={locked || draft.length + examples[key][1].length + 1 > 16000}
+            onClick={() => insert(key)}
+          >
+            <Brand name={key} />
+            <span>{examples[key][0]}</span>
+          </button>
+        ))}
         {draft.length >= 15500 && <small>{16000 - draft.length} left</small>}
         <button
           className="send"
@@ -191,14 +194,37 @@ function Greeting({ name }: { name: string }) {
 }
 
 export default function App({ user, signOut }: { user: User; signOut: () => Promise<void> }) {
-  const connected = user.is_owner
-  const w = useWorkspace(connected)
+  return <WorkspacePage key={user.id} user={user} signOut={signOut} />
+}
+
+function WorkspacePage({ user, signOut }: { user: User; signOut: () => Promise<void> }) {
+  const links = useConnections(user)
+  const revision = links.data?.revision
+  const available = sources.filter((source) => selectedAccount(links.provider(source)))
+  const connected = available.length > 0
+  const w = useWorkspace(connected, user.id, revision)
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [debug, setDebug] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [text, setText] = useState({ body: '', revision })
+  const [draftWarning, setDraftWarning] = useState(false)
+  const draft = text.revision === revision ? text.body : ''
+  const setDraft = (body: string) => setText({ body, revision })
+  useLayoutEffect(() => {
+    if (revision && text.body && text.revision !== revision) {
+      setText({ body: '', revision })
+      setDraftWarning(true)
+    }
+  }, [text, revision])
   const [search, setSearch] = useState('')
-  const [modal, setModal] = useState<Modal | null>(null)
+  const [modal, setModal] = useState<Modal | null>(() =>
+    links.returned ? { type: 'account', source: links.returned } : null,
+  )
+  function settings(source?: Source) {
+    setMobile(false)
+    links.clearNotice()
+    setModal({ type: 'account', source })
+  }
   const [name, setName] = useState('')
   const profile = user.name
   const initials = profile
@@ -258,13 +284,23 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
       setSearch('')
     }
   }
-  const composer = <Composer connected={connected} w={w} editor={editor} draft={draft} change={setDraft} />
+  const composer = (
+    <Composer
+      available={available}
+      ready={!!revision && !links.pending}
+      key={revision}
+      w={w}
+      editor={editor}
+      draft={draft}
+      change={setDraft}
+    />
+  )
   return (
     <div className={'shell' + (collapsed ? ' collapsed' : '') + (mobile ? ' drawer' : '')}>
       {mobile && <button className="scrim" onClick={() => setMobile(false)} aria-label="Close sidebar" />}
       <aside className="sidebar" aria-label="Chat sidebar">
         <div className="wordmark">
-          <img width="34" height="34" src="/mark.svg" alt="" />
+          <img width="34" height="34" src="/mark.svg?v=2" alt="" />
           IT Assistant
           <button className="icon mobile-close" onClick={() => setMobile(false)} aria-label="Hide sidebar">
             <X size={19} />
@@ -316,23 +352,32 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
             ))
           )}
         </nav>
-        {connected && (
-          <div className="connections">
-            <div className="label">Connections</div>
-            {sources.map((key) => (
-              <button key={key} onClick={() => setModal({ type: 'account' })}>
+        <div className="connections">
+          <div className="label">Connections</div>
+          {sources.map((key) => {
+            const selected = selectedAccount(links.provider(key))
+            const status = !links.data
+              ? links.loading
+                ? 'Checking'
+                : 'Unavailable'
+              : selected
+                ? 'Connected'
+                : 'Not connected'
+            return (
+              <button key={key} onClick={() => settings(key)} title={providers[key] + ' connections'}>
                 <Brand name={key} />
-                {providers[key]}
+                <span className="sidebar-source">
+                  {providers[key]}
+                  {selected?.target && <small>{selected.target.label}</small>}
+                </span>
                 <span
-                  className={
-                    'dot ' + (w.loadingOverview ? 'loading' : w.overview[key] ? 'ok' : 'unavailable')
-                  }
-                  aria-label={w.loadingOverview ? 'Checking' : w.overview[key] ? 'Connected' : 'Unavailable'}
+                  className={'dot ' + (selected ? 'ok' : !links.data ? 'loading' : 'unavailable')}
+                  aria-label={status}
                 />
               </button>
-            ))}
-          </div>
-        )}
+            )
+          })}
+        </div>
       </aside>
       <main inert={mobile}>
         <div className="topbar">
@@ -362,7 +407,7 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
             </>
           )}
           <div className="top-actions">
-            {connected && (
+            {user.is_owner && (
               <>
                 <button
                   role="switch"
@@ -383,14 +428,29 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
               className="avatar"
               aria-label="Account settings"
               title="Account settings"
-              onClick={() => {
-                setModal({ type: 'account' })
-              }}
+              onClick={() => settings()}
             >
               {initials || <UserRound size={17} />}
             </button>
           </div>
         </div>
+        {links.error && (
+          <div role="alert" className="alert">
+            <CircleAlert size={18} /> Could not verify connections. {links.error}
+            <button type="button" className="soft" onClick={() => void links.load()}>
+              Retry
+            </button>
+          </div>
+        )}
+        {draftWarning && (
+          <div role="alert" className="alert">
+            <CircleAlert size={18} /> Connections changed. The previous draft was cleared to avoid sending it
+            to the wrong account.
+            <button className="icon" aria-label="Dismiss draft notice" onClick={() => setDraftWarning(false)}>
+              <X size={17} />
+            </button>
+          </div>
+        )}
         {w.error && (
           <div role="alert" className="alert">
             <CircleAlert size={18} />
@@ -409,17 +469,24 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
                 {composer}
               </section>
               {connected ? (
-                <Digest w={w} />
+                <Digest w={w} available={available} settings={settings} />
+              ) : !links.data ? (
+                links.loading && <p className="link-loading">Checking connections…</p>
               ) : (
                 <section className="digest member-help">
                   <h2>Private meeting notes</h2>
                   <p>
-                    Paste a transcript or your notes above to generate a summary. Find your saved chats in the
-                    sidebar.
+                    Paste a transcript above to summarise it, or connect a service to work with your own
+                    issues, pull requests and meetings.
                   </p>
-                  <button className="soft" onClick={() => setModal({ type: 'account' })}>
-                    Account settings
-                  </button>
+                  <div className="link-starts">
+                    {sources.map((key) => (
+                      <button key={key} className="soft" onClick={() => settings(key)}>
+                        <Brand name={key} />
+                        Set up {providers[key]}
+                      </button>
+                    ))}
+                  </div>
                 </section>
               )}
             </div>
@@ -446,11 +513,23 @@ export default function App({ user, signOut }: { user: User; signOut: () => Prom
                 : 'Delete chat?'
           }
           close={() => {
-            if (!w.busy || !('chat' in modal)) setModal(null)
+            if ('chat' in modal ? !w.busy : !links.pending) setModal(null)
           }}
         >
           {!('chat' in modal) ? (
-            <AccountSettings user={user} signOut={signOut} overview={w.overview} />
+            <Settings
+              user={user}
+              signOut={signOut}
+              connections={links}
+              initial={modal.source}
+              locked={
+                blocked
+                  ? 'Finish the current request or review the pending action before changing connections.'
+                  : draft.trim()
+                    ? 'Send or clear your draft before changing connections.'
+                    : ''
+              }
+            />
           ) : (
             <form
               onSubmit={(e) => {

@@ -8,19 +8,9 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react'
-import {
-  ArrowRight,
-  ChevronDown,
-  Eye,
-  EyeOff,
-  KeyRound,
-  LoaderCircle,
-  LogOut,
-  UserRoundPlus,
-} from 'lucide-react'
-import type { Overview } from './api'
+import { ArrowRight, ChevronDown, Eye, EyeOff, KeyRound, LoaderCircle, LogOut } from 'lucide-react'
+import { scopedHeaders } from './api'
 import { Landscape } from './Landscape'
-import { Brand, providers, sources } from './Overview'
 import './Account.css'
 
 export type User = {
@@ -30,19 +20,22 @@ export type User = {
   is_owner: boolean
   has_password: boolean
 }
-type Session = { user: User | null; google_client_id: string | null }
+type Session = { user: User | null; google_client_id: string | null; registration_enabled?: boolean }
 type SignOut = () => Promise<void>
 const PasswordChanged = createContext<() => void>(() => {})
 const expired = 'Your session expired. Sign in again to continue.'
 
-async function auth(path: string, data?: Record<string, string>, signal?: AbortSignal) {
+async function auth(path: string, data?: Record<string, string>, signal?: AbortSignal, userId?: string) {
   const response = await fetch('/api/auth/' + path, {
     method: data ? 'POST' : 'GET',
     mode: 'same-origin',
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
-    headers: data ? { 'Content-Type': 'application/json' } : {},
+    headers: {
+      ...scopedHeaders(userId ? { userId } : undefined),
+      ...(data ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: data ? JSON.stringify(data) : undefined,
     signal,
   }).catch(() => {
@@ -50,7 +43,7 @@ async function auth(path: string, data?: Record<string, string>, signal?: AbortS
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    if (response.status === 401 && ['accounts', 'logout', 'password'].includes(path)) {
+    if (response.status === 401 && ['logout', 'password'].includes(path)) {
       window.dispatchEvent(new Event('workspace:unauthorized'))
     }
     throw new Error(typeof error?.detail === 'string' ? error.detail : 'Request failed. Please try again.')
@@ -195,6 +188,9 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [create, setCreate] = useState(false)
+  const canRegister = session?.registration_enabled === true
+  const registering = canRegister && create
   const pending = useRef(false)
 
   useEffect(() => {
@@ -210,7 +206,11 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
     )
     function unauthorized() {
       controller.abort()
-      setSession((old) => ({ user: null, google_client_id: old?.google_client_id ?? null }))
+      setSession((old) => ({
+        user: null,
+        google_client_id: old?.google_client_id ?? null,
+        registration_enabled: old?.registration_enabled === true,
+      }))
       setError(expired)
     }
     function changed(e: StorageEvent) {
@@ -257,16 +257,17 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
     }
   }, [session?.user?.id])
 
-  const login = useCallback(async (data: Record<string, string>) => {
+  const login = useCallback(async (path: 'login' | 'register' | 'google', data: Record<string, string>) => {
     if (pending.current) return
     pending.current = true
     setBusy(true)
     setError('')
     try {
-      await auth('credential' in data ? 'google' : 'login', data)
+      await auth(path, data)
       const value = await currentSession()
       if (!value.user)
         throw new Error('Sign-in did not start a session. Check your cookie settings and retry.')
+      setCreate(false)
       setSession(value)
       notifySessionChange()
     } catch (reason) {
@@ -276,10 +277,10 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
       setBusy(false)
     }
   }, [])
-  const googleLogin = useCallback((credential: string) => void login({ credential }), [login])
+  const googleLogin = useCallback((credential: string) => void login('google', { credential }), [login])
 
   async function signOut() {
-    await auth('logout', {})
+    await auth('logout', {}, undefined, session?.user?.id)
     notifySessionChange()
     setSession(null)
     setError('')
@@ -303,7 +304,7 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
       <section className="account-card">
         <div className="account-poster">
           <div className="wordmark">
-            <img width="35" height="35" src="/mark.svg" alt="" />
+            <img width="35" height="35" src="/mark.svg?v=2" alt="" />
             IT Assistant
           </div>
           <p>
@@ -316,39 +317,68 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
         <div className="account-access">
           {session ? (
             <>
-              <h1>Sign in</h1>
-              <p>Use your IT Assistant account to continue.</p>
+              <h1>{registering ? 'Create account' : 'Sign in'}</h1>
+              <p>
+                {registering
+                  ? 'Enter your name, email and a new password.'
+                  : 'Use your IT Assistant account to continue.'}
+              </p>
               <form
+                key={registering ? 'register' : 'login'}
                 className="account-form"
                 method="post"
                 onSubmit={(event) => {
                   event.preventDefault()
                   const fields = new FormData(event.currentTarget)
-                  void login({
-                    email: String(fields.get('email')).trim(),
-                    password: String(fields.get('password')),
-                  })
+                  const email = String(fields.get('email')).trim()
+                  const password = String(fields.get('password'))
+                  if (!registering) return void login('login', { email, password })
+                  const name = String(fields.get('name')).trim()
+                  if (!name) return setError('Enter your name.')
+                  if (!password.trim() || Array.from(password).length < 12)
+                    return setError('Use at least 12 characters.')
+                  void login('register', { name, email, password })
                 }}
               >
+                {registering && (
+                  <label>
+                    Name
+                    <input name="name" required maxLength={100} autoComplete="name" />
+                  </label>
+                )}
                 <label>
                   Email address
                   <input type="email" name="email" autoComplete="username" required maxLength={254} />
                 </label>
-                <PasswordField label="Password" name="password" />
+                <PasswordField label="Password" name="password" create={registering} />
                 {error && <div role="alert">{error}</div>}
                 <button type="submit" className="primary" disabled={busy}>
                   {busy ? (
                     <>
-                      Signing in… <LoaderCircle size={18} className="spin" />
+                      {registering ? 'Creating account…' : 'Signing in…'}{' '}
+                      <LoaderCircle size={18} className="spin" />
                     </>
                   ) : (
                     <>
-                      Sign in <ArrowRight size={18} />
+                      {registering ? 'Create account' : 'Sign in'} <ArrowRight size={18} />
                     </>
                   )}
                 </button>
+                {canRegister && (
+                  <button
+                    type="button"
+                    className="soft"
+                    disabled={busy}
+                    onClick={() => {
+                      setCreate(!registering)
+                      setError('')
+                    }}
+                  >
+                    {registering ? 'Back to sign in' : 'Add account'}
+                  </button>
+                )}
               </form>
-              {session.google_client_id ? (
+              {registering ? null : session.google_client_id ? (
                 <GoogleButton clientId={session.google_client_id} submit={googleLogin} />
               ) : (
                 <p className="account-google-off">Google sign-in is unavailable.</p>
@@ -379,17 +409,8 @@ export function LoginGate({ children }: { children: (user: User, signOut: SignOu
   )
 }
 
-type Action = 'accounts' | 'password'
-export function AccountSettings({
-  user,
-  signOut,
-  overview,
-}: {
-  user: User
-  signOut: SignOut
-  overview: Overview
-}) {
-  const [section, setSection] = useState<Action | null>(null)
+export function AccountSettings({ user, signOut }: { user: User; signOut: SignOut }) {
+  const [editing, setEditing] = useState(false)
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState<{ error: boolean; message: string } | null>(null)
   const markPassword = useContext(PasswordChanged)
@@ -409,49 +430,24 @@ export function AccountSettings({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!section || (section === 'accounts' && !user.is_owner)) return
     const fields = new FormData(event.currentTarget)
     const password = String(fields.get('new_password'))
     void perform(async () => {
       if (Array.from(password).length < 12 || !password.trim()) throw new Error('Use at least 12 characters.')
-      if (section === 'password') {
-        if (password !== fields.get('confirmation')) throw new Error('The passwords do not match.')
-        await auth('password', {
+      if (password !== fields.get('confirmation')) throw new Error('The passwords do not match.')
+      await auth(
+        'password',
+        {
           current_password: String(fields.get('current_password') ?? ''),
           new_password: password,
-        })
-        markPassword()
-        setNotice({ error: false, message: 'Password saved. All other sessions have been signed out.' })
-      } else {
-        const name = String(fields.get('name')).trim()
-        if (!name) throw new Error('Enter a name for the account.')
-        await auth('accounts', { name, email: String(fields.get('email')).trim(), password })
-        setNotice({
-          error: false,
-          message: 'Account created. Share the password privately with the new member.',
-        })
-      }
-      setSection(null)
+        },
+        undefined,
+        user.id,
+      )
+      markPassword()
+      setNotice({ error: false, message: 'Password saved. All other sessions have been signed out.' })
+      setEditing(false)
     })
-  }
-
-  function toggle(action: Action, label: string, icon: ReactNode) {
-    return (
-      <button
-        type="button"
-        className="account-toggle"
-        disabled={pending}
-        aria-expanded={section === action}
-        onClick={() => {
-          setNotice(null)
-          setSection(section === action ? null : action)
-        }}
-      >
-        {icon}
-        {label}
-        <ChevronDown size={16} />
-      </button>
-    )
   }
 
   return (
@@ -461,8 +457,21 @@ export function AccountSettings({
         <span>{user.is_owner ? 'Owner' : 'Member'}</span>
         <small>{user.email}</small>
       </div>
-      {toggle('password', user.has_password ? 'Change password' : 'Set a password', <KeyRound size={17} />)}
-      {section === 'password' && (
+      <button
+        type="button"
+        className="account-toggle"
+        disabled={pending}
+        aria-expanded={editing}
+        onClick={() => {
+          setNotice(null)
+          setEditing(!editing)
+        }}
+      >
+        <KeyRound size={17} />
+        {user.has_password ? 'Change password' : 'Set a password'}
+        <ChevronDown size={16} />
+      </button>
+      {editing && (
         <form className="account-form" method="post" onSubmit={submit}>
           {user.has_password && <PasswordField label="Current password" name="current_password" />}
           <PasswordField label="New password" name="new_password" create />
@@ -472,36 +481,7 @@ export function AccountSettings({
           </button>
         </form>
       )}
-      {user.is_owner && toggle('accounts', 'Add account', <UserRoundPlus size={17} />)}
-      {user.is_owner && section === 'accounts' && (
-        <form className="account-form" method="post" onSubmit={submit}>
-          <label>
-            Name
-            <input name="name" required maxLength={100} autoComplete="off" />
-          </label>
-          <label>
-            Email address
-            <input name="email" type="email" required maxLength={254} autoComplete="off" />
-          </label>
-          <PasswordField label="Initial password" name="new_password" create />
-          <button type="submit" disabled={pending} className="primary">
-            Create account
-          </button>
-        </form>
-      )}
       {notice && <div role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}
-      <div className="account-connections">
-        <strong>Connections</strong>
-        {user.is_owner &&
-          sources.map((key) => (
-            <div key={key}>
-              <Brand name={key} />
-              {providers[key]}
-              <span>{overview[key] ? 'Connected' : 'Unavailable'}</span>
-            </div>
-          ))}
-        <p>{user.is_owner && 'Status reflects the latest overview. '}Personal connections are unavailable.</p>
-      </div>
       <button type="button" className="soft" disabled={pending} onClick={() => void perform(signOut)}>
         <LogOut size={16} />
         Sign out

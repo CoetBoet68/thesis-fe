@@ -190,27 +190,6 @@
   background: #e7f7f0;
   color: #146146;
 }
-.account-connections {
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-  margin-top: 8px;
-}
-.account-connections > div {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: 13px;
-}
-.account-connections span {
-  font-size: 13px;
-  color: #596980;
-  margin-left: auto;
-}
-.account-connections p {
-  font-size: 13px;
-  margin-top: 12px;
-  color: #596980;
-}
 .account-settings .soft {
   width: 100%;
 }

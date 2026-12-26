@@ -4,6 +4,7 @@ import { StrictMode } from 'react'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import type { AskEvent, Overview } from './api'
+import type { LinkedAccount } from './useConnections'
 
 // jsdom has <dialog> but currently omits its modal methods.
 const dialog = HTMLDialogElement.prototype
@@ -28,6 +29,7 @@ afterAll(() => {
 })
 afterEach(() => {
   cleanup()
+  history.replaceState(null, '', '/')
   vi.unstubAllGlobals()
   expect(unexpected.splice(0)).toEqual([])
 })
@@ -48,14 +50,27 @@ const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '
 
 async function workspace(routes: Record<string, () => Response> = {}, owner = true) {
   const calls: { route: string; body: unknown }[] = []
+  const requests: { route: string; headers: Headers }[] = []
   const handlers: Record<string, () => Response> = {
     'GET /api/chats': () => Response.json(chats),
+    'GET /api/connections': () =>
+      Response.json({
+        revision: 'initial',
+        providers: ['jira', 'github', 'calendar'].map((provider) => ({
+          provider,
+          configured: true,
+          accounts: owner
+            ? [{ id: 'workspace', label: 'Workspace', active: true, reconnect: false, target: null }]
+            : [],
+        })),
+      }),
     'GET /api/overview': () => Response.json(empty),
     'GET /api/chats/8/messages': () => Response.json([]),
     ...routes,
   }
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const route = init.method + ' ' + url
+    requests.push({ route, headers: new Headers(init.headers) })
     calls.push({ route, body: init.body ? JSON.parse(String(init.body)) : undefined })
     if (!handlers[route]) {
       unexpected.push(route)
@@ -79,7 +94,7 @@ async function workspace(routes: Record<string, () => Response> = {}, owner = tr
     </StrictMode>,
   )
   await screen.findByRole('button', { name: 'Sprint planning' })
-  return { user, calls, changes: () => calls.filter(({ route }) => !route.startsWith('GET ')) }
+  return { user, calls, requests, changes: () => calls.filter(({ route }) => !route.startsWith('GET ')) }
 }
 
 it('filters history, renames the selected chat, and requires a separate deletion decision', async () => {
@@ -125,7 +140,7 @@ it('inserts a suggestion without submitting, preserves Shift+Enter, and sends on
   })
   await user.click(button('Suggest Jira issues'))
   const suggestion = message().value
-  expect(suggestion).toMatch(/Jira.*KAN/i)
+  expect(suggestion).toMatch(/Jira/i)
   expect(document.activeElement).toBe(message())
   await user.keyboard('{Shift>}{Enter}{/Shift}Only mine')
   expect(message().value).toBe(suggestion + '\nOnly mine')
@@ -175,12 +190,13 @@ it.each([true, false])(
   'keeps a proposed change pending until the user decides (approve=%s)',
   async (approve) => {
     const outcome = approve ? 'Created KAN-42' : 'Cancelled safely'
-    const { user, changes, calls } = await workspace({
+    const { user, changes, calls, requests } = await workspace({
       'POST /api/chats/8/ask': () =>
         stream({
           type: 'confirm',
           endpoint: '/jira/issues:create',
           token: 'synthetic-once',
+          destination: 'Alex · Product backlog',
           body: { project: 'KAN', summary: 'Review accessibility' },
         }),
       'POST /api/chats/8/confirm': () =>
@@ -195,6 +211,7 @@ it.each([true, false])(
     await user.click(button('Send message'))
     const review = await screen.findByRole('region', { name: 'Review action' })
     expect(review.textContent).toContain('Create a Jira issue')
+    expect(review.textContent).toContain('Alex · Product backlog')
     expect(review.textContent).toContain('Review accessibility')
     expect(review.textContent).not.toContain('synthetic-once')
     expect(button('New chat').hasAttribute('disabled')).toBe(true)
@@ -207,6 +224,7 @@ it.each([true, false])(
     expect(changes().slice(1)).toEqual([
       { route: 'POST /api/chats/8/confirm', body: { token: 'synthetic-once', approve } },
     ])
+    expect(revisions(requests, 'POST /api/chats/8/confirm')).toEqual(['initial'])
     expect(calls.filter((call) => call.route === 'GET /api/overview')).toHaveLength(approve ? 2 : 1)
   },
 )
@@ -316,5 +334,272 @@ it('does not request the owner overview or offer shared providers to members', a
   expect(screen.getByText('Private meeting notes')).toBeTruthy()
   expect(screen.queryByRole('switch')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Suggest Jira issues' })).toBeNull()
-  expect(calls.map((c) => c.route)).toEqual(['GET /api/chats'])
+  expect(calls.map((c) => c.route).sort()).toEqual(['GET /api/chats', 'GET /api/connections'])
+})
+
+const first = {
+  id: 'a',
+  label: 'Work',
+  active: true,
+  target: { id: 'r1', label: 'team/core' },
+  reconnect: false,
+}
+const second = { id: 'b', label: 'Personal', active: false, target: null, reconnect: false }
+function linked(revision = 'r1', accounts: LinkedAccount[] = [first, second]) {
+  return Response.json({
+    revision,
+    providers: [
+      {
+        provider: 'github',
+        configured: true,
+        accounts,
+        install_url: 'https://github.com/apps/it-assistant/installations/new',
+      },
+      { provider: 'jira', configured: true, accounts: [] },
+      { provider: 'calendar', configured: false, accounts: [] },
+    ],
+  })
+}
+function row(name: string) {
+  return within(screen.getByRole('region', { name }))
+}
+const revisions = (requests: { route: string; headers: Headers }[], route: string) =>
+  requests
+    .filter((request) => request.route === route)
+    .map((request) => request.headers.get('X-Connections-Revision'))
+
+it('links a member target, refreshes choices and changes only the active service', async () => {
+  let discover = 0
+  const { user, changes, requests } = await workspace(
+    {
+      'GET /api/connections': () => linked(),
+      'POST /api/connections/github/b/targets': () =>
+        Response.json({ targets: ++discover === 1 ? [] : [{ id: 'r2', label: 'mine/notes' }] }),
+      'POST /api/connections/github/b/select': () =>
+        linked('r2', [
+          { ...first, active: false, target: null },
+          { ...second, active: true, target: { id: 'r2', label: 'mine/notes' } },
+        ]),
+    },
+    false,
+  )
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(button('Suggest Pull requests')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Suggest Jira issues' })).toBeNull()
+  await user.click(button('Account settings'))
+  await user.click(button('Connections'))
+  expect(screen.getByRole('link', { name: 'Install on GitHub' }).getAttribute('href')).toBe(
+    'https://github.com/apps/it-assistant/installations/new',
+  )
+  expect(row('Work').getByText('Active')).toBeTruthy()
+  await user.click(row('Personal').getByText('Choose repository'))
+  expect(await screen.findByText(/No repositories available/)).toBeTruthy()
+  await user.click(button('Refresh list'))
+  await user.selectOptions(await screen.findByRole('combobox'), 'r2')
+  await user.click(button('Use repository'))
+  await waitFor(() => expect(row('Personal').getByText('Active')).toBeTruthy())
+  expect(row('Work').queryByText('Active')).toBeNull()
+  expect(changes()).toEqual([
+    { route: 'POST /api/connections/github/b/targets', body: {} },
+    { route: 'POST /api/connections/github/b/targets', body: {} },
+    { route: 'POST /api/connections/github/b/select', body: { target_id: 'r2' } },
+  ])
+  expect(requests.every((item) => item.headers.get('X-Workspace-User') === '123')).toBe(true)
+  expect(revisions(requests, 'GET /api/overview')).toEqual(['r1', 'r2'])
+  expect(revisions(requests, 'POST /api/connections/github/b/select')).toEqual(['r1'])
+  await user.click(button('Close dialog'))
+  expect(screen.getByText('mine/notes')).toBeTruthy()
+})
+
+it('requires confirmation to disconnect, clears the overview and preserves the active chat', async () => {
+  let deleted = false
+  const { user, changes, requests } = await workspace(
+    {
+      'GET /api/connections': () => (deleted ? linked('r2', []) : linked('r1', [first])),
+      'DELETE /api/connections/github/a': () => {
+        deleted = true
+        return new Response(null, { status: 204 })
+      },
+      'GET /api/chats/8/messages': () => Response.json([{ role: 'user', content: 'Saved conversation' }]),
+    },
+    false,
+  )
+  await user.click(button('Sprint planning'))
+  await screen.findByText('Saved conversation')
+  await user.click(screen.getByTitle('GitHub connections'))
+  await user.click(button('Disconnect'))
+  await user.click(button('Cancel'))
+  expect(changes()).toEqual([])
+  await user.click(button('Disconnect'))
+  await user.click(button('Disconnect account'))
+  await screen.findByText('No GitHub account linked.')
+  await user.click(button('Close dialog'))
+  expect(screen.getByText('Saved conversation')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Suggest Pull requests' })).toBeNull()
+  expect(revisions(requests, 'DELETE /api/connections/github/a')).toEqual(['r1'])
+  expect(changes()).toHaveLength(1)
+})
+
+it('rejects stale drafts after another tab switches and scopes the next ask to the new revision', async () => {
+  let rev = 'r1'
+  const { user, requests, changes } = await workspace(
+    {
+      'GET /api/connections': () => linked(rev),
+      'POST /api/chats/8/ask': () =>
+        stream({ type: 'done', message: { role: 'assistant', content: 'Current response' } }),
+    },
+    false,
+  )
+  await user.click(button('Sprint planning'))
+  await screen.findByText('Send a message to get started.')
+  await user.type(message(), 'private draft')
+  await user.click(screen.getByTitle('GitHub connections'))
+  expect(row('Work').getByText('Change repository').hasAttribute('disabled')).toBe(true)
+  expect(screen.getByText(/clear your draft/)).toBeTruthy()
+  await user.click(button('Close dialog'))
+  rev = 'r2'
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: 'workspace-connections-change', newValue: '1' }))
+  })
+  await screen.findByText(/previous draft was cleared/)
+  expect(message().value).toBe('')
+  expect(changes()).toHaveLength(0)
+  await user.type(message(), 'New question{Enter}')
+  await screen.findByText('Current response')
+  expect(revisions(requests, 'POST /api/chats/8/ask')).toEqual(['r2'])
+})
+
+it('drops pending approval on another tab’s revision change without sending it', async () => {
+  let rev = 'r1'
+  const { user, changes } = await workspace(
+    {
+      'GET /api/connections': () => linked(rev),
+      'POST /api/chats/8/ask': () =>
+        stream({
+          type: 'confirm',
+          token: 'sample',
+          endpoint: '/github/pulls/comments:create',
+          destination: 'Work · team/core',
+          body: { comment: 'OK' },
+        }),
+    },
+    false,
+  )
+  await user.click(button('Sprint planning'))
+  await screen.findByText('Send a message to get started.')
+  await user.type(message(), 'Comment{Enter}')
+  await screen.findByText('Work · team/core')
+  rev = 'r2'
+  act(() => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  await waitFor(() => expect(screen.queryByText('Confirm and send')).toBeNull())
+  expect(changes().map((call) => call.route)).toEqual(['POST /api/chats/8/ask'])
+})
+
+it('recovers once from a 409 and never retries a provider mutation automatically', async () => {
+  let stale = false
+  const { user, changes } = await workspace(
+    {
+      'GET /api/connections': () => (stale ? linked('r2', [second]) : linked()),
+      'POST /api/connections/github/a/targets': () => {
+        stale = true
+        return Response.json({ detail: 'Selection changed.' }, { status: 409 })
+      },
+    },
+    false,
+  )
+  await user.click(screen.getByTitle('GitHub connections'))
+  await user.click(button('Change repository'))
+  await screen.findByText(/Review the current selection/)
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Work' })).toBeNull())
+  expect(changes()).toHaveLength(1)
+})
+
+it('reopens the correct provider after authorization, strips callback fields, and handles unavailable services', async () => {
+  history.replaceState(null, '', '/?keep=1&connection=jira&result=error')
+  const { user, changes } = await workspace(
+    {
+      'GET /api/connections': () => linked(),
+      'POST /api/connections/jira/start': () => Response.json({ url: 'https://malicious.invalid/authorize' }),
+    },
+    false,
+  )
+  expect(location.search).toBe('?keep=1')
+  expect(await screen.findByText(/Authorization was cancelled/)).toBeTruthy()
+  await user.click(button('Connect Jira'))
+  await screen.findByText(/Unexpected authorization address/)
+  const services = within(screen.getByRole('group', { name: 'Service' }))
+  await user.click(services.getByText('Calendar'))
+  expect(screen.getByText(/New Google Calendar connections are unavailable/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Connect Google Calendar' })).toBeNull()
+  expect(changes()).toEqual([{ route: 'POST /api/connections/jira/start', body: {} }])
+})
+
+it('blocks requests when the connection state is unverifiable and recovers on retry', async () => {
+  let ready = false
+  const { user, changes } = await workspace(
+    { 'GET /api/connections': () => (ready ? linked('r1', []) : Response.json({})) },
+    false,
+  )
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not verify')
+  expect(message().disabled).toBe(true)
+  ready = true
+  await user.click(button('Retry'))
+  await screen.findByText('Private meeting notes')
+  expect(message().disabled).toBe(false)
+  expect(changes()).toHaveLength(0)
+})
+
+it('switches back to the owner project without offering to discover or unlink it', async () => {
+  const project = {
+    id: 'workspace',
+    label: 'Project connection',
+    active: false,
+    reconnect: false,
+    target: null,
+  }
+  const { user, changes } = await workspace({
+    'GET /api/connections': () => linked('r1', [project, first]),
+    'POST /api/connections/github/workspace/select': () =>
+      linked('r2', [{ ...project, active: true }, second]),
+  })
+  await user.click(screen.getByTitle('GitHub connections'))
+  expect(row('Project connection').getAllByRole('button')).toHaveLength(1)
+  await user.click(row('Project connection').getByText('Use account'))
+  await waitFor(() => expect(row('Project connection').getByText('Active')).toBeTruthy())
+  expect(row('Project connection').queryByRole('button')).toBeNull()
+  expect(changes()).toEqual([
+    { route: 'POST /api/connections/github/workspace/select', body: { target_id: null } },
+  ])
+})
+
+it('requires a new grant for an expired connection and explains service-specific revocation', async () => {
+  const provider = (name: string) => ({
+    provider: name,
+    configured: true,
+    accounts: [{ ...first, reconnect: true, target: null }],
+  })
+  const { user, changes } = await workspace(
+    {
+      'GET /api/connections': () =>
+        Response.json({
+          revision: 'next',
+          providers: [provider('calendar'), provider('jira'), provider('github')],
+        }),
+    },
+    false,
+  )
+  expect(screen.queryByRole('button', { name: 'Suggest My schedule' })).toBeNull()
+  await user.click(screen.getByTitle('Jira connections'))
+  expect(button('Reconnect')).toBeTruthy()
+  expect(screen.queryByText('Choose project')).toBeNull()
+  await user.click(button('Disconnect'))
+  expect(screen.getByRole('link', { name: 'Atlassian connected apps' }).getAttribute('href')).toBe(
+    'https://id.atlassian.com/manage-profile/apps',
+  )
+  await user.click(within(screen.getByRole('group', { name: 'Service' })).getByText('Calendar'))
+  await user.click(button('Disconnect'))
+  expect(screen.getByText(/revocation of this app’s Calendar access/)).toBeTruthy()
+  expect(changes()).toHaveLength(0)
 })

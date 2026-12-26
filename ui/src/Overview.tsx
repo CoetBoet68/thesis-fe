@@ -126,7 +126,17 @@ function Agenda({ items }: { items: OverviewItem[] }) {
   })
 }
 
-function Feed({ name, w }: { name: Source; w: Workspace }) {
+type Selection = { available: Source[]; settings: (source: Source) => void }
+function Feed({ name, w, available, settings }: { name: Source; w: Workspace } & Selection) {
+  if (!available.includes(name))
+    return (
+      <div className="empty">
+        Choose an account to see {providers[name]} here.
+        <button onClick={() => settings(name)}>
+          Set up {providers[name]} <ChevronRight size={15} />
+        </button>
+      </div>
+    )
   const items = w.overview[name]
   if (!items)
     return w.loadingOverview ? (
@@ -150,15 +160,17 @@ function Feed({ name, w }: { name: Source; w: Workspace }) {
           ? 'No events in the next seven days.'
           : name === 'jira'
             ? 'No recent Jira tasks.'
-            : 'No open pull requests in thesis-fe or thesis-bert.'}
+            : 'No open pull requests.'}
       </div>
     )
   if (name === 'calendar') return <Agenda items={items} />
   return items.map((item, i) => <Issue key={item.id || i} item={item} jira={name === 'jira'} />)
 }
 
-export function Digest({ w }: { w: Workspace }) {
-  const [tab, select] = useState<'jira' | 'github'>('jira')
+export function Digest({ w, available, settings }: { w: Workspace } & Selection) {
+  const [tab, select] = useState<'jira' | 'github'>(
+    available.includes('jira') || !available.includes('github') ? 'jira' : 'github',
+  )
   return (
     <section className="digest">
       <div className="section-title">
@@ -175,11 +187,11 @@ export function Digest({ w }: { w: Workspace }) {
               <button key={key} aria-pressed={tab === key} onClick={() => select(key)}>
                 <Brand name={key} />
                 {key === 'jira' ? 'Jira issues' : 'Pull requests'}
-                {w.overview[key] && <small>{w.overview[key].length}</small>}
+                {available.includes(key) && w.overview[key] && <small>{w.overview[key].length}</small>}
               </button>
             ))}
           </div>
-          <Feed name={tab} w={w} />
+          <Feed name={tab} w={w} available={available} settings={settings} />
         </section>
         <section className="card agenda">
           <div className="card-head">
@@ -190,7 +202,7 @@ export function Digest({ w }: { w: Workspace }) {
               Next 7 days
             </span>
           </div>
-          <Feed name="calendar" w={w} />
+          <Feed name="calendar" w={w} available={available} settings={settings} />
         </section>
       </div>
     </section>

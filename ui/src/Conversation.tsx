@@ -106,7 +106,7 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
               ) : (
                 <>
                   <header>
-                    <img src="/mark.svg" alt="" width="26" height="26" />
+                    <img src="/mark.svg?v=2" alt="" width="26" height="26" />
                     {message.role === 'system' ? 'System' : 'IT Assistant'}
                   </header>
                   <div className="markdown">
@@ -115,6 +115,7 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
                   <SourceDetails message={message} />
                   {debug && message.role === 'assistant' && !(w.busy && last) && (
                     <Inspector
+                      scope={w.identity}
                       message={message}
                       prompt={prev?.role === 'user' ? prev.content : ''}
                       phases={last ? w.phases : []}
@@ -137,6 +138,11 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
               <ShieldCheck size={21} />
               {actions[pending.endpoint] ?? 'Review proposed action'}
             </header>
+            {pending.destination && (
+              <p className="approval-destination">
+                Send to <strong>{pending.destination}</strong>
+              </p>
+            )}
             <p>Check the details before sending. This request expires in five minutes.</p>
             <dl>
               {Object.entries(pending.body).map(([field, value]) => (

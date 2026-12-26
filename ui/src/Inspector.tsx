@@ -1,9 +1,9 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { Activity, Check, ChevronDown, Database, Save } from 'lucide-react'
-import { trainBert, trainMapper, type Message, type Phase, type PhaseName } from './api'
+import { trainBert, trainMapper, type RequestScope, type Message, type Phase, type PhaseName } from './api'
 import './Inspector.css'
 
-type Props = { message: Message; prompt: string; phases: Phase[] }
+type Props = { scope?: RequestScope; message: Message; prompt: string; phases: Phase[] }
 type Model = 'bert' | 'mapper'
 type Draft = { prompt: string; intent: string; date: string; target: string }
 const stages: [PhaseName, string][] = [
@@ -105,7 +105,7 @@ function mapping(value: string): Record<string, unknown> {
   return parsed as Record<string, unknown>
 }
 
-function TrainingForm({ model, initial }: { model: Model; initial: Draft }) {
+function TrainingForm({ model, initial, scope }: { model: Model; initial: Draft; scope?: RequestScope }) {
   const [edits, setEdits] = useState<Partial<Draft>>({})
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -141,8 +141,8 @@ function TrainingForm({ model, initial }: { model: Model; initial: Draft }) {
       const target = mapper ? mapping(draft.target) : null
       setSaving(true)
       const result = target
-        ? await trainMapper({ prompt, intent, ref_date, target })
-        : await trainBert({ prompt, label: intent })
+        ? await trainMapper({ prompt, intent, ref_date, target }, scope)
+        : await trainBert({ prompt, label: intent }, scope)
       setSaved(result.id == null ? 'Example saved.' : 'Saved example #' + result.id + '.')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not save this example.')
@@ -253,7 +253,7 @@ export function Inspector(props: Props) {
         {model &&
           (['bert', 'mapper'] as const).map((item) => (
             <div key={item} hidden={model !== item}>
-              <TrainingForm model={item} initial={defaults(props, item)} />
+              <TrainingForm scope={props.scope} model={item} initial={defaults(props, item)} />
             </div>
           ))}
       </div>

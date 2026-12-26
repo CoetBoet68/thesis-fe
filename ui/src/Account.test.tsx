@@ -12,16 +12,11 @@ const owner: User = {
   has_password: true,
 }
 const member = { ...owner, name: 'Member Two', id: 'two', is_owner: false, email: 'member@example.test' }
-const overview = { jira: [], github: null, calendar: [] }
 const password = 'example for test only'
 const session = (user: User | null, google_client_id: string | null = null) =>
   Response.json({ user, google_client_id })
 const failure = (status: number, detail: string) => Response.json({ detail }, { status })
-const gate = (
-  <LoginGate>
-    {(user, signOut) => <AccountSettings user={user} signOut={signOut} overview={overview} />}
-  </LoginGate>
-)
+const gate = <LoginGate>{(user, signOut) => <AccountSettings user={user} signOut={signOut} />}</LoginGate>
 
 afterEach(() => {
   cleanup()
@@ -87,6 +82,8 @@ it('keeps content private through rejected sign-in, verifies the cookie and sign
     '/api/auth/me',
   ])
   expect(screen.queryByText(owner.name)).toBeNull()
+  expect(new Headers(requests.mock.calls[4][1]?.headers).get('X-Workspace-User')).toBe(owner.id)
+  expect(new Headers(requests.mock.calls[0][1]?.headers).has('X-Workspace-User')).toBe(false)
   expect(localStorage.length).toBe(0)
   expect(sessionStorage.length).toBe(0)
 })
@@ -123,7 +120,6 @@ it('removes protected content on expiry and never presents owner controls or ser
   await screen.findByText(member.name)
   expect(screen.queryByText('Add account')).toBeNull()
   expect(screen.queryByText(/Jira|GitHub|Google Calendar|Connected/)).toBeNull()
-  expect(screen.getByText('Personal connections are unavailable.')).toBeTruthy()
   act(() => {
     window.dispatchEvent(new Event('workspace:unauthorized'))
   })
@@ -165,32 +161,76 @@ it('keeps password sign-in available if the official Google script fails', async
   expect(button('Sign in').hasAttribute('disabled')).toBe(false)
 })
 
-it('displays connection availability and provisions a member without switching accounts', async () => {
+it.each([undefined, false, 'true', 1])(
+  'hides registration unless explicitly enabled, flag=%s',
+  async (flag) => {
+    const mock = mockRequests(
+      Response.json({ user: null, google_client_id: null, registration_enabled: flag }),
+    )
+    render(gate)
+    await screen.findByLabelText('Password')
+    expect(button('Sign in')).toBeTruthy()
+    expect(screen.queryByText(/add account|create account|register|sign up/i)).toBeNull()
+    expect(screen.queryByLabelText('Name')).toBeNull()
+    expect(mock).toHaveBeenCalledTimes(1)
+  },
+)
+
+it.each([owner, member])('never shows account creation in signed-in settings for $name', async (user) => {
+  mockRequests(Response.json({ user, google_client_id: null, registration_enabled: true }))
+  render(gate)
+  await screen.findByText(user.email)
+  expect(screen.queryByText(/add account|create account|register|sign up/i)).toBeNull()
+  expect(button('Change password')).toBeTruthy()
+})
+
+it('allows opt-in registration at sign-in and verifies the new session', async () => {
   const requests = mockRequests(
-    session(owner),
+    Response.json({ user: null, google_client_id: null, registration_enabled: true }),
     failure(409, 'That email is already in use.'),
+    session(member),
     session(member),
   )
   render(gate)
-  await screen.findByText(owner.email)
-  expect(screen.getAllByText('Connected')).toHaveLength(2)
-  expect(screen.getByText('Unavailable')).toBeTruthy()
+  await screen.findByLabelText('Password')
   fireEvent.click(button('Add account'))
   fill('Name', member.name)
   fill('Email address', member.email)
-  fill('Initial password', password)
+  fill('Password', password)
   fireEvent.click(button('Create account'))
   expect((await screen.findByRole('alert')).textContent).toMatch(/already in use/)
   fireEvent.click(button('Create account'))
-  await screen.findByRole('status')
-  expect(requests).toHaveBeenLastCalledWith(
-    '/api/auth/accounts',
+  await screen.findByText(member.email)
+  expect(requests).toHaveBeenNthCalledWith(
+    3,
+    '/api/auth/register',
     expect.objectContaining({
+      method: 'POST',
+      mode: 'same-origin',
       body: JSON.stringify({ name: member.name, email: member.email, password }),
     }),
   )
-  expect(screen.queryByLabelText('Initial password')).toBeNull()
-  expect(screen.getByText(owner.email)).toBeTruthy()
+  expect(requests.mock.calls[3][0]).toBe('/api/auth/me')
+  expect(screen.queryByText('Add account')).toBeNull()
+})
+
+it('leaves normal login available with registration enabled and clears the abandoned password', async () => {
+  const requests = mockRequests(
+    Response.json({ user: null, google_client_id: null, registration_enabled: true }),
+    session(owner),
+    session(owner),
+  )
+  render(gate)
+  await screen.findByLabelText('Password')
+  fireEvent.click(button('Add account'))
+  fill('Password', password)
+  fireEvent.click(button('Back to sign in'))
+  expect(screen.getByLabelText<HTMLInputElement>('Password').value).toBe('')
+  fill('Email address', owner.email)
+  fill('Password', password)
+  fireEvent.click(button('Sign in'))
+  await screen.findByText(owner.name)
+  expect(requests.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me', '/api/auth/login', '/api/auth/me'])
 })
 
 it.each([true, false])(
@@ -214,6 +254,7 @@ it.each([true, false])(
       '/api/auth/password',
       expect.objectContaining({
         body: JSON.stringify({ current_password: has_password ? 'fixture' : '', new_password: password }),
+        headers: expect.objectContaining({ 'X-Workspace-User': member.id }),
       }),
     )
     expect(screen.queryByLabelText('New password')).toBeNull()

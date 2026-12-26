@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import * as api from './api'
 import type { Chat, Message, PhaseName, Phase, Confirmation, Overview } from './api'
 
@@ -38,7 +38,9 @@ function recent(chat: Chat) {
 
 // One controller per hook. Guards read the current state synchronously, including
 // two clicks in the same render and callbacks captured before a chat switch.
-function createWorkspace(connected = true) {
+function createWorkspace(connected = true, userId?: string, revision?: string) {
+  const identity = userId ? { userId } : undefined
+  const scope = () => (userId && revision ? { userId, revision } : undefined)
   let state: State = {
     ...blank,
     chats: [],
@@ -65,7 +67,7 @@ function createWorkspace(connected = true) {
     chatList = new AbortController()
     const { signal } = chatList
     try {
-      const chats = await api.getChats(signal)
+      const chats = await api.getChats(signal, identity)
       if (signal.aborted) return
       chats.sort((a, b) => recent(b) - recent(a))
       const current = chats.find((c) => c.id === state.activeChat?.id)
@@ -80,12 +82,13 @@ function createWorkspace(connected = true) {
   }
 
   async function refreshOverview() {
+    if (!connected || (userId && !revision)) return false
     overview?.abort()
     overview = new AbortController()
     const { signal } = overview
     update({ loadingOverview: true, overviewError: null })
     try {
-      const result = await api.getOverview(signal)
+      const result = await api.getOverview(signal, scope())
       if (signal.aborted) return false
       update({ overview: result })
       return true
@@ -104,7 +107,7 @@ function createWorkspace(connected = true) {
     historyFailed = false
     update({ ...(recover ? {} : blank), activeChat: chat, loadingMessages: true })
     try {
-      const messages = await api.getMessages(chat.id, signal)
+      const messages = await api.getMessages(chat.id, signal, identity)
       if (signal.aborted) return false
       update({ messages })
       return true
@@ -167,7 +170,7 @@ function createWorkspace(connected = true) {
       return false
     }
     return write(async (signal) => {
-      const updated = await api.renameChat(id, name, signal)
+      const updated = await api.renameChat(id, name, signal, identity)
       if (!signal.aborted)
         update({
           chats: state.chats.map((c) => (c.id === id ? updated : c)),
@@ -179,7 +182,7 @@ function createWorkspace(connected = true) {
   async function deleteChat(id: number) {
     if (locked() || !state.chats.some((c) => c.id === id)) return false
     return write(async (signal) => {
-      await api.deleteChat(id, signal)
+      await api.deleteChat(id, signal, identity)
       if (signal.aborted) return
       const selected = state.activeChat?.id === id
       if (selected) {
@@ -198,7 +201,7 @@ function createWorkspace(connected = true) {
     const base = state.messages
     let content = ''
     try {
-      for await (const event of api.streamChat(chat.id, input, signal)) {
+      for await (const event of api.streamChat(chat.id, input, signal, scope())) {
         if (signal.aborted) return
         switch (event.type) {
           case 'status':
@@ -219,8 +222,11 @@ function createWorkspace(connected = true) {
           case 'error':
             throw new Error(event.message)
           case 'confirm': {
-            const { token, endpoint, body } = event
-            update({ confirmation: { token, endpoint, body }, messages: base })
+            const { token, endpoint, body, destination } = event
+            update({
+              confirmation: { token, endpoint, body, ...(destination ? { destination } : {}) },
+              messages: base,
+            })
             return
           }
         }
@@ -239,7 +245,7 @@ function createWorkspace(connected = true) {
 
   async function send(text: string, shortcut?: keyof Overview) {
     const prompt = text.trim()
-    if (locked() || state.loadingMessages || !prompt) return false
+    if ((userId && !revision) || locked() || state.loadingMessages || !prompt) return false
     if (historyFailed) {
       update({ error: 'Reopen this chat to load its history before sending a message.' })
       return false
@@ -248,7 +254,7 @@ function createWorkspace(connected = true) {
       let chat = state.activeChat
       if (!chat) {
         const name = Array.from(prompt.replace(/\s+/g, ' ')).slice(0, 72).join('')
-        chat = await api.createChat(name, signal)
+        chat = await api.createChat(name, signal, identity)
         if (signal.aborted) return
       }
       update({
@@ -265,15 +271,40 @@ function createWorkspace(connected = true) {
 
   async function confirm(approve: boolean) {
     const { activeChat, confirmation } = state
-    if (state.busy || !activeChat || !confirmation) return false
+    if ((userId && !revision) || state.busy || !activeChat || !confirmation) return false
     const { token } = confirmation
     return write(async (signal) => {
       update({ confirmation: null, status: approve ? 'api' : null })
       await stream(activeChat, { token, approve }, signal)
       if (signal.aborted) return
       void loadChats()
-      if (approve) void refreshOverview()
+      if (approve && !signal.aborted) void refreshOverview()
     })
+  }
+
+  function setConnections(enabled: boolean, next?: string) {
+    if (connected === enabled && revision === next) return
+    const changed = Boolean(revision && revision !== next)
+    connected = enabled
+    revision = next
+    overview?.abort()
+    // A previous account's stream or approval must never continue under new credentials.
+    const interrupted = changed && (state.busy || state.confirmation)
+    if (interrupted) mutation?.abort()
+    update({
+      overview: { jira: null, github: null, calendar: null },
+      loadingOverview: enabled,
+      overviewError: null,
+      ...(changed ? { confirmation: null, status: null, phases: [], busy: false } : {}),
+      ...(interrupted
+        ? { error: 'Connections changed. Check the saved conversation before trying again.' }
+        : {}),
+    })
+    if (interrupted) {
+      void loadChats()
+      if (state.activeChat) void loadMessages(state.activeChat, true)
+    }
+    if (enabled) void refreshOverview()
   }
 
   function start() {
@@ -296,6 +327,8 @@ function createWorkspace(connected = true) {
 
   return {
     start,
+    setConnections,
+    identity,
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -316,11 +349,17 @@ function createWorkspace(connected = true) {
   }
 }
 
-export function useWorkspace(connected = true) {
-  const [workspace] = useState(() => createWorkspace(connected))
+export function useWorkspace(connected = true, userId?: string, revision?: string) {
+  const [workspace] = useState(() => createWorkspace(connected, userId, revision))
   const state = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
   useEffect(workspace.start, [workspace])
-  return { ...state, error: state.error ?? state.overviewError, ...workspace.actions }
+  useLayoutEffect(() => workspace.setConnections(connected, revision), [workspace, connected, revision])
+  return {
+    ...state,
+    identity: workspace.identity,
+    error: state.error ?? state.overviewError,
+    ...workspace.actions,
+  }
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>

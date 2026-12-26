@@ -26,6 +26,7 @@ CLIENT = "synthetic-client.apps.googleusercontent.com"
 OWNER = "workspace-test-owner@gmail.com"
 MEMBER = "member@example.test"
 PASSWORD = "a local test passphrase"
+NEW_ACCOUNT = {"name": "Member", "email": MEMBER, "password": PASSWORD}
 CLAIMS = {
     "iss": "https://accounts.google.com",
     "aud": CLIENT,
@@ -169,13 +170,13 @@ class AccountTests(unittest.TestCase):
         )
 
     def create_member(self):
-        return self.browser.post(
-            "/api/auth/accounts", json={"email": MEMBER, "name": "Member", "password": PASSWORD}
-        )
+        with patch.dict(os.environ, AUTH_DEV_OWNER_PROVISIONING="1"):
+            return self.browser.post("/api/auth/accounts", json=NEW_ACCOUNT)
 
     def test_login_rotates_host_only_cookie_and_revocation_survives_restart(self):
         self.assertEqual(
-            self.browser.get("/api/auth/me").json(), {"user": None, "google_client_id": CLIENT}
+            self.browser.get("/api/auth/me").json(),
+            {"user": None, "google_client_id": CLIENT, "registration_enabled": False},
         )
         denied = self.login(password="incorrect")
         self.assertEqual(denied.status_code, 401)
@@ -225,6 +226,72 @@ class AccountTests(unittest.TestCase):
         with psycopg.connect(self.dsn) as conn:
             conn.execute("UPDATE auth_sessions SET expires_at = now() - interval '1 minute'")
         self.assertIsNone(self.browser.get("/api/auth/me").json()["user"])
+
+    def test_registration_and_developer_provisioning_are_disabled_by_default(self):
+        self.assertEqual(self.browser.post("/api/auth/register", json=NEW_ACCOUNT).status_code, 404)
+        self.login()
+        self.assertEqual(self.browser.post("/api/auth/accounts", json=NEW_ACCOUNT).status_code, 404)
+        with patch.dict(os.environ, AUTH_DEV_OWNER_PROVISIONING="1"):
+            result = self.browser.post(
+                "/api/auth/accounts", headers={"Host": "it-assistant.dev"}, json=NEW_ACCOUNT
+            )
+            self.assertEqual(result.status_code, 404)
+        self.assertEqual(self.login(self.new_browser(), email=MEMBER).status_code, 401)
+
+    def test_registration_requires_explicit_flag_and_an_exact_allowlist(self):
+        for flag, allowlist in (
+            ("", MEMBER),
+            ("true", MEMBER),
+            ("1", ""),
+            ("1", OWNER),
+            ("1", "*"),
+            ("1", MEMBER + ",*@example.test"),
+        ):
+            with (
+                self.subTest(flag=flag, allowlist=allowlist),
+                patch.dict(
+                    os.environ, AUTH_REGISTRATION_ENABLED=flag, AUTH_REGISTRATION_EMAIL_ALLOWLIST=allowlist
+                ),
+            ):
+                self.assertFalse(self.browser.get("/api/auth/me").json()["registration_enabled"])
+                self.assertEqual(self.browser.post("/api/auth/register", json=NEW_ACCOUNT).status_code, 404)
+
+    def test_registration_creates_a_local_member_session_without_google_linking(self):
+        os.environ.update(
+            AUTH_REGISTRATION_ENABLED="1",
+            AUTH_REGISTRATION_EMAIL_ALLOWLIST=f"{OWNER}, {MEMBER.upper()}, next@example.test",
+        )
+        self.assertTrue(self.browser.get("/api/auth/me").json()["registration_enabled"])
+        for address in (OWNER, "other@example.test", "member+alias@example.test"):
+            result = self.browser.post("/api/auth/register", json={**NEW_ACCOUNT, "email": address})
+            self.assertEqual(result.status_code, 403)
+            self.assertNotIn("set-cookie", result.headers)
+        result = self.browser.post("/api/auth/register", json=NEW_ACCOUNT)
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json()["registration_enabled"])
+        self.assertIn(auth.COOKIE, self.browser.cookies)
+        self.assertEqual(self.browser.get("/api/auth/me").json(), result.json())
+        user = result.json()["user"]
+        self.assertFalse(user["is_owner"])
+        self.assertTrue(user["has_password"])
+        self.assertEqual(user["email"], MEMBER)
+        self.assertNotEqual(user["id"], auth.OWNER_ID)
+        blocked = self.browser.post(
+            "/api/auth/register", json={**NEW_ACCOUNT, "email": "next@example.test"}
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(self.browser.get("/api/auth/me").json()["user"], user)
+        self.browser.post("/api/auth/logout", json={})
+        duplicate = self.browser.post(
+            "/api/auth/register", json={**NEW_ACCOUNT, "password": "another passphrase"}
+        )
+        self.assertEqual(duplicate.status_code, 403)
+        self.assertIsNone(self.browser.get("/api/auth/me").json()["user"])
+        auth.init_auth()
+        self.verify.return_value = {**CLAIMS, "email": MEMBER, "hd": "example.test", "sub": "new-identity"}
+        google = self.browser.post("/api/auth/google", json={"credential": "synthetic"})
+        self.assertEqual(google.status_code, 403)
+        self.assertEqual(self.login(email=MEMBER).json()["user"], user)
 
     def test_password_change_revokes_every_old_session_and_bootstrap_never_reverts_it(self):
         other = self.new_browser()

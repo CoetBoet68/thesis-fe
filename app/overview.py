@@ -2,12 +2,13 @@
 
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
 from config import settings
 from services import ApiClient
-from services.api_client import READ_ENDPOINTS
+from services.api_client import READ_ENDPOINTS, jira_project, provider_scope, target_for
 
 
 def _link(value: str, host: str, prefix: str) -> str | None:
@@ -19,9 +20,8 @@ def _link(value: str, host: str, prefix: str) -> str | None:
     return None
 
 
-def _jira(issue: dict) -> dict:
+def _jira(issue: dict, base: str) -> dict:
     key = issue["key"]
-    base = settings.jira_base_url.rstrip("/")
     link = None
     if re.fullmatch(r"https://[A-Za-z0-9-]+\.atlassian\.net", base) and re.fullmatch(
         r"[A-Z][A-Z0-9_]*-[0-9]+", key
@@ -35,8 +35,8 @@ def _jira(issue: dict) -> dict:
     }
 
 
-def _github(pr: dict, repo: str) -> dict:
-    path = f"/{settings.github_owner}/{repo}/pull/"
+def _github(pr: dict, owner: str, repo: str) -> dict:
+    path = f"/{owner}/{repo}/pull/"
     link = _link(pr.get("html_url"), "github.com", "/")
     number = ""
     if link:
@@ -68,7 +68,7 @@ def _event(event: dict) -> dict:
     }
 
 
-def _read(mapping, key, convert):
+def _read(mapping, key):
     if mapping["endpoint"] not in READ_ENDPOINTS:
         raise ValueError("Unsupported overview endpoint")
     client = ApiClient()
@@ -80,7 +80,14 @@ def _read(mapping, key, convert):
     rows = raw[key] if key else raw
     if not isinstance(rows, list):
         raise ValueError("Invalid overview result")
-    return result, [convert(row) for row in rows[:5]]
+    if key == "issues":
+        target = target_for("jira")
+        site = target["site"] if target is not None else settings.jira_base_url.rstrip("/")
+        return result, [_jira(row, site) for row in rows[:5]]
+    if key == "events":
+        return result, [_event(row) for row in rows[:5]]
+    body = result.request_body
+    return result, [_github(row, body["owner"], body["repo"]) for row in rows[:5]]
 
 
 # Limit concurrent reads across tabs as well as within a single overview.
@@ -88,24 +95,23 @@ _workers = ThreadPoolExecutor(max_workers=6, thread_name_prefix="overview")
 
 
 def _sources() -> dict:
-    now = datetime.now(timezone.utc)
-    return {
-        "jira": (
-            {"endpoint": "/jira/issues:search", "maxResults": 5, "issue_types": ["Task"]},
-            "issues",
-            _jira,
-        ),
-        "thesis-fe": (
-            {"endpoint": "/github/pulls:list", "repo": "thesis-fe", "state": "open", "per_page": 5},
-            None,
-            lambda pr: _github(pr, "thesis-fe"),
-        ),
-        "thesis-bert": (
-            {"endpoint": "/github/pulls:list", "repo": "thesis-bert", "state": "open", "per_page": 5},
-            None,
-            lambda pr: _github(pr, "thesis-bert"),
-        ),
-        "calendar": (
+    accounts = provider_scope.get().accounts
+    sources = {}
+    if "jira" in accounts:
+        sources["jira"] = (
+            {"endpoint": "/jira/issues:search", "maxResults": 5, "issue_types": ["Task"]}, "issues",
+        )
+    if "github" in accounts:
+        pulls = {"endpoint": "/github/pulls:list", "state": "open", "per_page": 5}
+        if accounts["github"]["id"] == "workspace":
+            for repo in ("thesis-fe", "thesis-bert"):
+                sources[repo] = ({**pulls, "repo": repo}, None)
+        else:
+            # Personal repository selection is resolved by ApiClient under the revision lock.
+            sources["github"] = (pulls, None)
+    if "calendar" in accounts:
+        now = datetime.now(timezone.utc)
+        sources["calendar"] = (
             {
                 "endpoint": "/gcal/events:list",
                 "maxResults": 5,
@@ -115,23 +121,22 @@ def _sources() -> dict:
                 "timeMax": (now + timedelta(days=7)).isoformat(),
             },
             "events",
-            _event,
-        ),
-    }
+        )
+    return sources
 
 
 def overview() -> dict:
-    jobs = {name: _workers.submit(_read, *args) for name, args in _sources().items()}
+    # Executor workers do not inherit ASGI context. Each job needs its own copy.
+    jobs = {name: _workers.submit(copy_context().run, _read, *args) for name, args in _sources().items()}
     done, pending = wait(jobs.values(), timeout=6)
     for job in pending:
         job.cancel()
-    results = {
-        name: job.result()[1] if job in done and not job.exception() else None for name, job in jobs.items()
-    }
-    # Interleave the two repositories so either can contribute to the first five.
-    frontend = results.pop("thesis-fe")
-    bert = results.pop("thesis-bert")
-    results["github"] = None
+    results = {"jira": None, "github": None, "calendar": None}
+    for name, job in jobs.items():
+        results[name] = job.result()[1] if job in done and not job.exception() else None
+    # Interleave the two project repositories when the workspace selection is active.
+    frontend = results.pop("thesis-fe", None)
+    bert = results.pop("thesis-bert", None)
     if frontend is not None or bert is not None:
         results["github"] = [
             rows[index] for index in range(5) for rows in (frontend, bert) if rows and index < len(rows)
@@ -140,8 +145,9 @@ def overview() -> dict:
 
 
 def shortcut_read(shortcut: str):
-    source = {"github": "thesis-fe", "calendar": "calendar", "jira": "jira"}[shortcut]
-    return _read(*_sources()[source])
+    sources = _sources()
+    source = "thesis-fe" if shortcut == "github" and "thesis-fe" in sources else shortcut
+    return _read(*sources[source])
 
 
 def _plain(text: str) -> str:
@@ -172,11 +178,12 @@ def _event_time(row: dict) -> str:
         return "Time unavailable"
 
 
-def shortcut_markdown(shortcut: str, items: list[dict]) -> str:
-    project = _plain(settings.jira_project_key or "the configured project")
+def shortcut_markdown(shortcut: str, items: list[dict], repo: str = "thesis-fe") -> str:
+    project = _plain(jira_project()) if shortcut == "jira" else ""
+    repo = _plain(repo)
     heading, empty = {
         "jira": (f"Latest Jira tasks in {project}", f"No Jira tasks found in {project}."),
-        "github": ("Open pull requests in thesis-fe", "No open pull requests in thesis-fe."),
+        "github": (f"Open pull requests in {repo}", f"No open pull requests in {repo}."),
         "calendar": ("Events in the next seven days", "No events in the next seven days."),
     }[shortcut]
     if not items:
