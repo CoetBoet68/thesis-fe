@@ -1,6 +1,7 @@
 """Same-origin HTTP interface for the meeting workspace."""
 
 import ipaddress
+from contextlib import asynccontextmanager
 import os
 from datetime import datetime
 from pathlib import Path
@@ -8,12 +9,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import requests
-from fastapi import FastAPI, Request, Response
+import auth
+from fastapi import APIRouter, Depends, HTTPException, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from overview import overview
-from pipeline import ask, bert, confirm, display_messages, history, mapper, pending, public_data
+from services.history_client import history_owner
+from pipeline import private_notes, ask, bert, confirm, display_messages, history, mapper, pending, public_data
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -23,7 +26,28 @@ from pydantic import (
     StringConstraints,
 )
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+@asynccontextmanager
+async def lifespan(app):
+    auth.init_auth()
+    yield
+
+
+async def identity(user: auth.User = Depends(auth.require_user)):
+    # ASGI tasks, including streaming workers, receive independent context.
+    context = history_owner.set(user.id)
+    try:
+        yield user
+    finally:
+        history_owner.reset(context)
+
+
+def owner_only(user: auth.User = Depends(identity)):
+    if not user.is_owner:
+        raise HTTPException(403, "This account has no connected providers.")
+
+
+workspace = APIRouter(dependencies=[Depends(identity)])
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 dist = Path(__file__).resolve().parents[1] / "ui" / "dist"
 hosts = {"localhost", "it-assistant.dev", "it-assistant.dev."}
 hosts.update(
@@ -113,6 +137,13 @@ def service_call(method, *args, **kwargs):
         )
 
 
+def scope_check(chat_id: int | None = None):
+    # Old history images do not enforce ownership. Check capability before any mutation.
+    result = service_call(history.get_chat, chat_id) if chat_id else service_call(history.list_chats)
+    if isinstance(result, Response):
+        raise HTTPException(result.status_code, "History is unavailable for this account.")
+
+
 class Fields(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -152,23 +183,26 @@ def health():
     return "ok"
 
 
-@app.get("/api/chats")
+@workspace.get("/api/chats")
 def list_chats():
     return service_call(history.list_chats)
 
 
-@app.post("/api/chats")
+@workspace.post("/api/chats")
 def create_chat(chat: Chat):
+    scope_check()
     return service_call(history.create_chat, chat.name)
 
 
-@app.patch("/api/chats/{chat_id}")
+@workspace.patch("/api/chats/{chat_id}")
 def rename_chat(chat_id: PositiveInt, chat: Chat):
+    scope_check(chat_id)
     return service_call(history.update_chat_name, chat_id, chat.name)
 
 
-@app.delete("/api/chats/{chat_id}")
+@workspace.delete("/api/chats/{chat_id}")
 def delete_chat(chat_id: PositiveInt):
+    scope_check(chat_id)
     error = service_call(history.delete_chat, chat_id)
     if isinstance(error, Response):
         return error
@@ -176,7 +210,7 @@ def delete_chat(chat_id: PositiveInt):
     return Response(status_code=204)
 
 
-@app.get("/api/chats/{chat_id}/messages")
+@workspace.get("/api/chats/{chat_id}/messages")
 def messages(chat_id: PositiveInt):
     rows = service_call(history.list_messages, chat_id)
     return list(display_messages(rows)) if isinstance(rows, list) else rows
@@ -186,13 +220,19 @@ def stream(events):
     return StreamingResponse(events, media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 
 
-@app.post("/api/chats/{chat_id}/ask")
-def ask_question(chat_id: PositiveInt, question: AskBody):
+@workspace.post("/api/chats/{chat_id}/ask")
+def ask_question(chat_id: PositiveInt, question: AskBody, user: auth.User = Depends(identity)):
+    scope_check(chat_id)
+    if not user.is_owner:
+        if question.shortcut:
+            raise HTTPException(403, "No provider is connected to this account.")
+        return stream(private_notes(chat_id, question.prompt))
     return stream(ask(chat_id, question.prompt, question.shortcut))
 
 
-@app.post("/api/chats/{chat_id}/confirm")
+@workspace.post("/api/chats/{chat_id}/confirm", dependencies=[Depends(owner_only)])
 def decide(chat_id: PositiveInt, decision: Decision):
+    scope_check(chat_id)
     return stream(confirm(chat_id, decision.token, decision.approve))
 
 
@@ -205,20 +245,23 @@ def training(method, example):
     return {"id": saved.get("id")}
 
 
-@app.post("/api/training/bert")
+@workspace.post("/api/training/bert", dependencies=[Depends(owner_only)])
 def train_bert(example: BertExample):
     return training(bert.add_training_example, example)
 
 
-@app.post("/api/training/mapper")
+@workspace.post("/api/training/mapper", dependencies=[Depends(owner_only)])
 def train_mapper(example: MapperExample):
     return training(mapper.add_training_example, example)
 
 
-@app.get("/api/overview")
+@workspace.get("/api/overview", dependencies=[Depends(owner_only)])
 def get_overview():
     return public_data(overview())
 
+
+app.include_router(auth.router)
+app.include_router(workspace)
 
 if dist.is_dir():
     app.mount("/", StaticFiles(directory=dist, html=True), name="workspace")
