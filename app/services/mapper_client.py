@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import requests
-
 from config import settings
 from models import MapperResult
+from services.http import require_success
 
 
 class MapperClient:
@@ -43,11 +43,11 @@ class MapperClient:
 
         start = time.perf_counter()
         resp = requests.post(
-            url, json=payload, headers=self._headers(), timeout=self.timeout
+            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
         )
         latency = time.perf_counter() - start
 
-        resp.raise_for_status()
+        require_success(resp)
         data: Dict[str, Any] = resp.json()
 
         return MapperResult(
@@ -87,7 +87,7 @@ class MapperClient:
             payload["created_at"] = created_at.isoformat().replace("+00:00", "Z")
 
         resp = requests.post(
-            url, json=payload, headers=self._headers(), timeout=self.timeout
+            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
         )
-        resp.raise_for_status()
+        require_success(resp)
         return resp.json()

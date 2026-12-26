@@ -1,0 +1,359 @@
+"""One chat turn, paused before provider writes and resumed once on approval."""
+
+import json
+import re
+import secrets
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from threading import Lock
+from time import monotonic
+
+import requests
+from config import settings
+from overview import shortcut_markdown, shortcut_read
+from services import ApiClient, BertClient, HistoryClient, LlmClient, MapperClient
+from services.api_client import WRITE_ENDPOINTS
+
+history = HistoryClient()
+bert = BertClient()
+mapper = MapperClient()
+api = ApiClient()
+llm = LlmClient()
+SERVICE_ERRORS = (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, RuntimeError)
+_CREDENTIAL_FIELD = re.compile(
+    r"password|authorization|cookie|secret|token$|api[_-]?key|headers?", re.IGNORECASE
+)
+_CREDENTIALS = tuple(
+    value
+    for value in (
+        settings.api_basic_password,
+        settings.history_basic_password,
+        settings.bert_api_token,
+        settings.mapper_api_token,
+        settings.llm_api_token,
+    )
+    if value
+)
+
+
+@dataclass
+class Turn:
+    chat_id: int
+    prompt: str
+    intent: str
+    ref_date: str
+    endpoint: str
+    body: dict
+    meta: dict
+
+
+class Confirmations:
+    """Single worker. Restart invalidates pending writes without executing them."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._items: dict[str, tuple[float, Turn]] = {}
+
+    def add(self, turn: Turn) -> str:
+        with self._lock:
+            now = monotonic()
+            self._items = {
+                key: item
+                for key, item in self._items.items()
+                if item[0] > now and item[1].chat_id != turn.chat_id
+            }
+            if len(self._items) >= 128:
+                self._items.pop(next(iter(self._items)))
+            token = secrets.token_urlsafe(32)
+            self._items[token] = (now + 300, turn)
+            return token
+
+    def take(self, chat_id: int, token: str) -> Turn | None:
+        with self._lock:
+            item = self._items.get(token)
+            if item is None or item[1].chat_id != chat_id:
+                return None
+            del self._items[token]
+            return item[1] if item[0] > monotonic() else None
+
+    def discard(self, chat_id: int):
+        with self._lock:
+            self._items = {key: item for key, item in self._items.items() if item[1].chat_id != chat_id}
+
+
+pending = Confirmations()
+
+
+def public_data(value):
+    """Exclude credential fields, including any from older history entries."""
+    if isinstance(value, dict):
+        return {key: public_data(item) for key, item in value.items() if not _CREDENTIAL_FIELD.search(key)}
+    if isinstance(value, list):
+        return [public_data(item) for item in value]
+    if isinstance(value, str):
+        for credential in _CREDENTIALS:
+            value = value.replace(credential, "[redacted]")
+    return value
+
+
+def line(event: dict) -> bytes:
+    return (json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+
+
+def status(name):
+    return line({"type": "status", "phase": name})
+
+
+def phase(name, request, response, seconds):
+    return line(
+        {
+            "type": "phase",
+            "phase": name,
+            "request": public_data(request),
+            "response": public_data(response),
+            "ms": round(seconds * 1000, 2),
+        }
+    )
+
+
+def finish(chat_id: int, content: str, meta: dict) -> bytes:
+    message = {"role": "assistant", "content": content, "meta": public_data(meta)}
+    try:
+        history.create_message(chat_id, **message)
+    except SERVICE_ERRORS:
+        return line(
+            {
+                "type": "error",
+                "message": "Reply could not be saved. Check history and the provider before retrying.",
+            }
+        )
+    return line({"type": "done", "message": message})
+
+
+def fail(chat_id, stage, message):
+    try:
+        history.create_message(
+            chat_id, role="assistant", content=message, meta={"error": {"phase": stage, "detail": message}}
+        )
+    except SERVICE_ERRORS:
+        message += " Chat history could not be updated."
+    return line({"type": "error", "message": message})
+
+
+def run_shortcut(chat_id: int, shortcut: str):
+    yield status("api")
+    try:
+        result, rows = shortcut_read(shortcut)
+        yield phase(
+            "api",
+            {"endpoint": result.endpoint, "body": result.request_body},
+            {"status_code": result.status_code, "body": {"items": rows}},
+            result.latency_seconds,
+        )
+        if rows is None:
+            yield fail(chat_id, "api", f"Could not load {shortcut} results (HTTP {result.status_code}).")
+            return
+        meta = {
+            "shortcut": shortcut,
+            "api": {
+                "endpoint": result.endpoint,
+                "status_code": result.status_code,
+                "latency_seconds": result.latency_seconds,
+                "error": None,
+            },
+        }
+        yield finish(chat_id, public_data(shortcut_markdown(shortcut, rows)), meta)
+    except SERVICE_ERRORS:
+        yield fail(chat_id, "api", "Live results are unavailable. Try refreshing the overview.")
+
+
+def ask(chat_id: int, prompt: str, shortcut: str | None = None):
+    try:
+        history.create_message(
+            chat_id,
+            role="user",
+            content=prompt,
+            meta={"type": "user", "timestamp": datetime.now(timezone.utc).isoformat()},
+        )
+    except SERVICE_ERRORS:
+        yield line(
+            {"type": "error", "message": "Could not save your question. Check that the chat still exists."}
+        )
+        return
+    pending.discard(chat_id)
+    if shortcut:
+        yield from run_shortcut(chat_id, shortcut)
+        return
+    stage = "bert"
+    try:
+        yield status(stage)
+        prediction = bert.infer_intent(prompt)
+        yield phase(stage, {"text": prompt, "top_k": None}, prediction.raw, prediction.latency_seconds)
+        if not prediction.prediction:
+            yield fail(chat_id, stage, "No intent detected. Try describing one task at a time.")
+            return
+
+        stage = "mapper"
+        yield status(stage)
+        result = mapper.infer_mapping(
+            intent=prediction.prediction,
+            prompt=prompt,
+            ref_date=datetime.now(timezone.utc),
+            max_new_tokens=256,
+        )
+        request = {
+            "intent": prediction.prediction,
+            "prompt": prompt,
+            "ref_date": result.ref_date_iso,
+            "max_new_tokens": 256,
+        }
+        yield phase(stage, request, result.raw, result.latency_seconds)
+        if not isinstance(result.output_json, dict):
+            yield fail(
+                chat_id, stage, "The mapper could not identify an action. Try a more specific request."
+            )
+            return
+        endpoint, body = api.prepare_mapping(result.output_json)
+        if endpoint in WRITE_ENDPOINTS and public_data(body) != body:
+            yield fail(
+                chat_id, stage, "The proposed change contains private fields and cannot be confirmed."
+            )
+            return
+        meta = {
+            "bert": {
+                "intent": prediction.prediction,
+                "latency_seconds": prediction.latency_seconds,
+                "error": None,
+            },
+            "mapper": {
+                "mapping": result.output_json,
+                "ref_date": result.ref_date_iso,
+                "latency_seconds": result.latency_seconds,
+                "error": None,
+            },
+        }
+        turn = Turn(chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta)
+        if endpoint in WRITE_ENDPOINTS:
+            yield line(
+                {
+                    "type": "confirm",
+                    "token": pending.add(turn),
+                    "endpoint": endpoint,
+                    "body": public_data(body),
+                }
+            )
+            return
+    except SERVICE_ERRORS:
+        message = (
+            "Intent detection failed. Check BERT availability."
+            if stage == "bert"
+            else "The mapper did not produce a supported action. Check the request and integration settings."
+        )
+        yield fail(chat_id, stage, message)
+        return
+    yield from execute(turn)
+
+
+def confirm(chat_id: int, token: str, approve: bool):
+    turn = pending.take(chat_id, token)
+    if not turn:
+        yield line(
+            {
+                "type": "error",
+                "message": "Confirmation expired or already used. Check the provider before trying again.",
+            }
+        )
+    elif not approve:
+        turn.meta["api"] = {"endpoint": turn.endpoint, "cancelled": True}
+        yield finish(chat_id, "Cancelled. No changes were made.", turn.meta)
+    else:
+        yield from execute(turn)
+
+
+_END_TOKEN = r"(?:</?\|assistant\|?>|<\|(?:im_end|endoftext|eot_id)\|>|</s>)"
+# Keep a partial token at the end of one packet until the next packet arrives.
+_TRAILING_MARKERS = re.compile(rf"(?:{_END_TOKEN}\s*)+(?:<[^<>]{{0,30}})?\Z|<[^<>]{{0,30}}\Z", re.I)
+_COMPLETE_MARKERS = re.compile(rf"(?:{_END_TOKEN}\s*)+\Z", re.I)
+
+
+def clean_chunks(chunks):
+    tail = ""
+    for chunk in chunks:
+        combined = tail + chunk
+        match = _TRAILING_MARKERS.search(combined)
+        cut = match.start() if match else len(combined)
+        if cut:
+            yield combined[:cut]
+        tail = combined[cut:]
+    if tail and not _COMPLETE_MARKERS.fullmatch(tail):
+        yield tail
+
+
+def execute(turn: Turn):
+    stage = "api"
+    write = turn.endpoint in WRITE_ENDPOINTS
+    try:
+        yield status(stage)
+        result = api.call_from_mapping({"endpoint": turn.endpoint, **turn.body})
+        code = result.status_code
+        ok = (
+            200 <= code < 300
+            and isinstance(result.response_json, dict)
+            and "upstream" in result.response_json
+        )
+        response = public_data(result.response_json["upstream"]) if ok else None
+        yield phase(
+            stage,
+            {"endpoint": turn.endpoint, "body": turn.body},
+            {"status_code": code, "body": {"upstream": response} if ok else {}},
+            result.latency_seconds,
+        )
+        if not ok:
+            message = f"The integration returned an unexpected response (HTTP {code})."
+            if code in (401, 403):
+                message = f"Integration access denied (HTTP {code}). Check the service credentials and permissions."
+            if write:
+                message += " Verify the provider before retrying."
+            yield fail(turn.chat_id, stage, message)
+            return
+        turn.meta["api"] = {
+            "endpoint": turn.endpoint,
+            "status_code": code,
+            "latency_seconds": result.latency_seconds,
+            "error": None,
+        }
+
+        stage = "llm"
+        yield status(stage)
+        payload = {
+            "input": {
+                "prompt": turn.prompt,
+                "ref_date": turn.ref_date,
+                "intent": turn.intent,
+                "errors": {"bert": None, "mapper": None, "api": None},
+                "api": {"response": response, "endpoint": turn.endpoint, "status_code": code},
+            },
+            "output": "",
+        }
+        start = monotonic()
+        text = []
+        for chunk in clean_chunks(llm.stream_summarization(payload)):
+            if chunk:
+                text.append(chunk)
+                yield line({"type": "delta", "text": chunk})
+        content = "".join(text).rstrip()
+        if not content.strip():
+            raise ValueError("Empty summary")
+        elapsed = monotonic() - start
+        turn.meta["llm"] = {"latency_seconds": elapsed, "error": None}
+        yield phase(stage, payload, {"text": content}, elapsed)
+        yield finish(turn.chat_id, content, turn.meta)
+    except SERVICE_ERRORS:
+        message = (
+            "The integration could not be reached."
+            if stage == "api"
+            else "The summarizer could not finish the reply."
+        )
+        if write:
+            message += " The provider may already have applied this change. Check before retrying."
+        yield fail(turn.chat_id, stage, message)

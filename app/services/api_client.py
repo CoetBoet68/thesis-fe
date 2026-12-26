@@ -4,10 +4,27 @@ import time
 from typing import Any, Dict
 
 import requests
-from requests.auth import HTTPBasicAuth
-
 from config import settings
 from models import ApiCallResult
+from requests.auth import HTTPBasicAuth
+
+READ_ENDPOINTS = frozenset(
+    {
+        "/jira/issues:search",
+        "/jira/issues/comments:list",
+        "/github/pulls:get",
+        "/github/pulls:list",
+        "/gcal/events:list",
+    }
+)
+WRITE_ENDPOINTS = frozenset(
+    {
+        "/jira/issues:create",
+        "/jira/issues/comments:add",
+        "/github/pulls/comments:create",
+        "/gcal/events:create",
+    }
+)
 
 
 class ApiClient:
@@ -49,20 +66,17 @@ class ApiClient:
 
         return normalized
 
+    def prepare_mapping(self, mapping_json: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
+        endpoint = mapping_json.get("endpoint")
+        if not isinstance(endpoint, str) or endpoint not in READ_ENDPOINTS | WRITE_ENDPOINTS:
+            raise ValueError("Unsupported mapping endpoint")
+
+        raw_body: Dict[str, Any] = {k: v for k, v in mapping_json.items() if k != "endpoint"}
+
+        return endpoint, self._apply_domain_defaults(endpoint, raw_body)
+
     def call_from_mapping(self, mapping_json: Dict[str, Any]) -> ApiCallResult:
-        if "endpoint" not in mapping_json:
-            raise ValueError("Mapping JSON must contain 'endpoint' field")
-
-        endpoint = mapping_json["endpoint"]
-        if not isinstance(endpoint, str):
-            raise ValueError("Mapping 'endpoint' must be a string")
-
-        raw_body: Dict[str, Any] = {
-            k: v for k, v in mapping_json.items() if k != "endpoint"
-        }
-
-        body = self._apply_domain_defaults(endpoint, raw_body)
-
+        endpoint, body = self.prepare_mapping(mapping_json)
         full_url = f"{self.base_url}{endpoint}"
         headers = {"Content-Type": "application/json"}
 
@@ -73,13 +87,14 @@ class ApiClient:
             headers=headers,
             timeout=self.timeout,
             auth=self.auth,
+            allow_redirects=False,
         )
         latency = time.perf_counter() - start
 
         try:
             resp_json: Any = resp.json()
         except ValueError:
-            resp_json = {"raw": resp.text}
+            resp_json = {}
 
         return ApiCallResult(
             endpoint=endpoint,

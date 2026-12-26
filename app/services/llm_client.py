@@ -2,13 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterator
 
-import requests
-
 import config
+import requests
+from services.http import require_success
 
 
 class LlmClient:
-
     def __init__(
         self,
         base_url: str | None = None,
@@ -33,16 +32,15 @@ class LlmClient:
     def stream_summarization(self, payload: Dict[str, Any]) -> Iterator[str]:
         url = f"{self.base_url}/infer/stream"
 
-        resp = requests.post(
+        with requests.post(
             url,
             json=payload,
             headers=self._headers(),
             stream=True,
+            allow_redirects=False,
             timeout=self.timeout,
-        )
-        resp.raise_for_status()
-
-        for chunk in resp.iter_content(chunk_size=1024):
-            if not chunk:
-                continue
-            yield chunk.decode("utf-8", errors="ignore")
+        ) as resp:
+            require_success(resp)
+            # Requests' incremental decoder preserves characters split across chunks.
+            resp.encoding = "utf-8"
+            yield from resp.iter_content(chunk_size=1024, decode_unicode=True)
