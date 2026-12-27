@@ -13,9 +13,10 @@ _PREFIX = re.compile(r"^(?:(?:can|could|would) you )?(?:please )?", re.I | re.AS
 _VIEW = r"(?:(?:list|show|get|display|find|fetch|read|give|bring up|pull up)(?: me)? )?"
 _WEEK = r"(?:over |during |in |for )?(?:the )?(?:next|coming) (?:seven|7) days"
 _ASK = re.compile(
-    r"(?:(?:show|display|list|read|get|fetch|pull up|give|find|see)(?: me)? |"
+    r"(?:what did (?:people|the team) comment|"
+    r"(?:(?:show|display|list|read(?: out)?|get|fetch|pull up|give|find|see)(?: me)? |"
     r"(?:can i |i'd like to )(?:read|see) |(?:what|which|are there|who) )?"
-    r"(?:all |any |the |jira |the jira )?(?:comments|replies|comment history)\b"
+    r"(?:all |any |the )?(?:jira )?(?:comments|replies|comment history))\b"
 )
 _LIST = re.compile(
     _ASK.pattern
@@ -118,6 +119,9 @@ def assigned_tasks(prompt):
 def shortcut(prompt):
     """Reuse the actual overview filters only for equivalent requests."""
     text = clean(prompt)
+    if re.fullmatch(r"(?:(?:can|could) we )?go over (?:the )?(?:latest |recent )?jira tasks"
+                    r"(?: before we (?:wrap up|finish))?", text):
+        return "jira"
     if re.fullmatch(r"(?:are there any|which|what) (?:open )?(?:github )?(?:prs|pull requests)"
                     r"(?: are open)? on github", text):
         return "github"
@@ -170,6 +174,20 @@ def comments(prompt, previous):
 
 
 def _comments(text, prompt, previous):
+    # Keep an explicit issue in a meeting preface. A possessive without
+    # a key must go through the same account and chat checks as a pronoun.
+    named = re.fullmatch(
+        r"(?:(?:the )?(?:issue|ticket)(?: key)?(?: you need)? is )?"
+        r"(?P<key>[a-z][a-z0-9_]*-[1-9][0-9]*)(?: came up earlier)?[.!] "
+        r"(?:(?:can|could) (?:we|i) |(?:please )?go ahead and |please )?"
+        r"(?:see|read|list|show|display|get|fetch) its (?:comments|replies|comment history)", text,
+    )
+    if named:
+        return {"endpoint": COMMENTS, "issue_id": named["key"].upper()}
+    text = re.sub(
+        r"^(?:read|list|show|display|get|fetch) ((?:this|that|the same) (?:jira )?(?:issue|ticket))'s "
+        r"(comments|replies|comment history)$", r"read \2 on \1", text,
+    )
     match = _LIST.fullmatch(text)
     if not match:
         extra = additional_comment_read(text)

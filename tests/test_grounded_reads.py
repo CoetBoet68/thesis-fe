@@ -34,6 +34,45 @@ class GroundedReads(base.WorkspaceFixture):
         self.assertEqual(self.stream(prompt="Show comments on that issue")[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
+    def test_follow_up_variants_require_a_current_read(self):
+        self.unavailable = "/infer"
+        prompts = (
+            "List all Jira comments for it.",
+            "What did people comment on that Jira ticket?",
+            "Display that ticket’s comments.",
+            "Read out the comments on that issue.",
+            "Get the comment history for this ticket.",
+            "Can I read the comments attached to that issue?",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.messages.clear()
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+                self.assertFalse(self.api_calls)
+                self.assertEqual(self.stream(prompt="List comments on KAN-6")[-1]["type"], "done")
+                self.api_calls.clear()
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "done")
+                self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6"}))
+                self.messages[-1]["meta"]["read_scope"] = "old"
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+                self.assertFalse(self.api_calls)
+
+    def test_meeting_queries_and_filters(self):
+        self.unavailable = "/infer"
+        self.assertEqual(reads.shortcut("Can we go over the latest Jira tasks before we wrap up?"), "jira")
+        for prompt in ("Can we go over my latest Jira tasks?", "Go over latest Jira tasks before Monday"):
+            self.assertIsNone(reads.shortcut(prompt))
+        for prompt in ("KAN-30 came up earlier. Can I see its comments?",
+                       "The issue key you need is kan-30. Go ahead and list its replies."):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-30"}))
+        for prompt in ("OUT-30 came up earlier. Can I see its comments?",
+                       "KAN-30 and KAN-31 came up earlier. Can I see its comments?",
+                       "KAN-30 came up earlier. Can I see its comments by Max?",
+                       "Display that ticket's replies since noon."):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+            self.assertFalse(self.api_calls)
+
     def test_only_previous_response_in_same_account(self):
         for mutate in ("unrelated", "new user", "changed revision", "incomplete turn"):
             self.messages.clear()
