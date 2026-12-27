@@ -227,7 +227,7 @@ def _records(mapping, data):
         title = {
             "outstanding": "Unfinished issues assigned to you",
             "unassigned_created": "Unassigned unfinished issues you created",
-            "recent": "Updated in 14 days · Jira issues you created or were assigned",
+            "recent": "Jira issues you created or were assigned · updated in the last 14 days",
         }.get(
             mapping.get("work_view"),
             "Assigned to you" if mapping.get("assigned_to_me") else "Jira issues",
@@ -270,9 +270,10 @@ def _records(mapping, data):
             raise Unavailable("GitHub returned another pull request")
         title = {
             "requested": "Pull requests awaiting your review",
+            "required": "Pull requests requiring review",
             "assigned": "Pull requests assigned to you",
             "authored": "Your open pull requests",
-            "recent_authored": "Your pull requests updated in 14 days",
+            "recent_authored": "Pull requests you authored · updated in the last 14 days",
         }.get(mapping.get("pull_filter"), "GitHub pull requests")
         return title, rows, "pull" if endpoint == plan.PULL else "pulls"
     if endpoint == plan.EVENTS:

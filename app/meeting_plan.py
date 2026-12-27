@@ -205,6 +205,7 @@ def bind(prediction, intent, text, history):
     pull_scope = {
         "assigned pulls": "assigned",
         "reviews": "requested",
+        "required": "required",
         "authored": "authored",
         "recent pulls": "recent_authored",
     }
@@ -254,6 +255,8 @@ def bind(prediction, intent, text, history):
                 )
             )
         return op, calls
+    if op == "tasks" and not args:
+        return op, [dict(endpoint=SEARCH, issue_types=["Task"], maxResults=8)]
     if op == "issues" and not args:
         return op, [dict(endpoint=SEARCH, maxResults=8)]
     if op == "brief" and not args:
