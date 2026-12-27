@@ -15,7 +15,7 @@ import main
 from services.api_client import READ_ENDPOINTS, WRITE_ENDPOINTS
 
 
-class PersonalBridgeTests(base.WorkspaceFixture):
+class PersonalBridgeTests(base.HybridFixture):
     def setUp(self):
         super().setUp()
         main.app.dependency_overrides.clear()

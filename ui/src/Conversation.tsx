@@ -183,7 +183,7 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
                 {isComment ? 'GitHub connection' : 'Send to'} <strong>{pending.destination}</strong>
               </p>
             )}
-            <p>Check the details before sending. This request expires in five minutes.</p>
+            <p>{pending.preview || 'Check the details before sending.'} This request expires in five minutes.</p>
             {isComment ? (
               comment ? (
                 <dl>
