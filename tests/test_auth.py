@@ -173,6 +173,15 @@ class AccountTests(unittest.TestCase):
         with patch.dict(os.environ, AUTH_DEV_OWNER_PROVISIONING="1"):
             return self.browser.post("/api/auth/accounts", json=NEW_ACCOUNT)
 
+    def test_auth_inherits_database_tls_policy_from_libpq_environment(self):
+        # A local socket checks the effective options without connecting to a deployed database.
+        with patch.dict(os.environ, PGSSLMODE="verify-full", PGSSLROOTCERT="/test/ca.crt"):
+            auth.init_auth()
+            with auth._database() as conn:
+                tls = {opt.keyword: opt.val for opt in conn.pgconn.info
+                       if opt.keyword in {b"sslmode", b"sslrootcert"}}
+        self.assertEqual(tls, {b"sslmode": b"verify-full", b"sslrootcert": b"/test/ca.crt"})
+
     def test_login_rotates_host_only_cookie_and_revocation_survives_restart(self):
         self.assertEqual(
             self.browser.get("/api/auth/me").json(),

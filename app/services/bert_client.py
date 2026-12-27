@@ -3,34 +3,27 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
-import requests
-from config import settings
+from config import BERT_ORIGIN, settings
 from models import BertResult, BertScoreItem
-from services.http import require_success
+from services.http import internal_request, model_headers, require_success
 
 
 class BertClient:
     def __init__(self) -> None:
-        self.base_url = settings.bert_base_url.rstrip("/")
+        self.base_url = settings.bert_base_url
         self.timeout = settings.request_timeout_seconds
         self.api_token = settings.bert_api_token
         self.auth_header = settings.bert_auth_header
 
-    def _headers(self) -> Dict[str, str]:
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_token:
-            headers[self.auth_header] = self.api_token
-        return headers
-
     def infer_intent(self, text: str, top_k: Optional[int] = None) -> BertResult:
-        url = f"{self.base_url}/infer"
         payload: Dict[str, Any] = {"text": text}
         if top_k is not None:
             payload["top_k"] = top_k
 
         start = time.perf_counter()
-        resp = requests.post(
-            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
+        resp = internal_request(
+            BERT_ORIGIN, self.base_url, "POST", "/infer", json=payload,
+            headers=model_headers(self.auth_header, self.api_token), timeout=self.timeout,
         )
         latency = time.perf_counter() - start
 
@@ -59,15 +52,15 @@ class BertClient:
         label: str,
         source: str = "chat",
     ) -> Dict[str, Any]:
-        url = f"{self.base_url}/training-examples"
         payload: Dict[str, Any] = {
             "prompt": prompt,
             "label": label,
             "source": source,
         }
 
-        resp = requests.post(
-            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
+        resp = internal_request(
+            BERT_ORIGIN, self.base_url, "POST", "/training-examples", json=payload,
+            headers=model_headers(self.auth_header, self.api_token), timeout=self.timeout,
         )
         require_success(resp)
         return resp.json()

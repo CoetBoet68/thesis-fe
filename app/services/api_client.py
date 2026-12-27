@@ -7,7 +7,6 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,9 +18,7 @@ from config import PROVIDER_API_ORIGIN, settings
 from fastapi import HTTPException
 from models import ApiCallResult
 from requests.auth import HTTPBasicAuth
-
-TLS_CA = "/run/assistant-api-tls/ca.crt"
-TLS_CLIENT = ("/run/assistant-api-tls/tls.crt", "/run/assistant-api-tls/tls.key")
+from services.http import available, internal_request
 
 READ_ENDPOINTS = frozenset(
     {
@@ -122,14 +119,6 @@ def valid_repo(name) -> bool:
     return isinstance(name, str) and name not in (".", "..") and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name))
 
 
-def _tls_files_present() -> bool:
-    # Check at call time so a missing or rotating Secret cannot break app startup.
-    try:
-        return all(Path(path).is_file() for path in (TLS_CA, *TLS_CLIENT))
-    except OSError:
-        return False
-
-
 def _personal_headers(provider: str, connection: dict) -> dict[str, str]:
     target = {key: connection["target"][key] for key in _TARGET_FIELDS[provider]}
     token = connection["credentials"]["access_token"]
@@ -217,36 +206,23 @@ class ApiClient:
         return endpoint, body
 
     def call_from_mapping(self, mapping_json: dict) -> ApiCallResult:
-        if self.base_url != PROVIDER_API_ORIGIN or not self.auth or not _tls_files_present():
+        if not self.auth or not available(PROVIDER_API_ORIGIN, self.base_url):
             raise Unavailable("The secure integration service is unavailable.")
         endpoint, body, current = self._prepare(mapping_json)
         if endpoint in WRITE_ENDPOINTS and mapping_json != {"endpoint": endpoint, **body}:
             raise Unavailable("The proposed action changed. Review it again before submitting.")
         provider = _provider(endpoint)
-        full_url = PROVIDER_API_ORIGIN + "/personal" + endpoint
+        path = "/personal" + endpoint
         headers = {"Content-Type": "application/json", **_personal_headers(provider, current)}
 
         start = time.perf_counter()
         try:
-            with requests.Session() as session:
-                session.trust_env = False
-                resp = session.post(
-                    full_url,
-                    json=body,
-                    headers=headers,
-                    auth=self.auth,
-                    timeout=self.timeout,
-                    verify=TLS_CA,
-                    cert=TLS_CLIENT,
-                    allow_redirects=False,
-                )
+            resp = internal_request(
+                PROVIDER_API_ORIGIN, self.base_url, "POST", path,
+                json=body, headers=headers, auth=self.auth, timeout=self.timeout,
+            )
         except requests.exceptions.SSLError:
             raise Unavailable("The secure integration connection could not be verified.") from None
-        except requests.RequestException:
-            raise
-        except OSError:
-            # The mounted certificate files can change between the check and handshake.
-            raise Unavailable("The secure integration service is unavailable.") from None
         latency = time.perf_counter() - start
         if 300 <= resp.status_code < 400:
             raise Unavailable("The integration service returned an unexpected redirect.")
@@ -266,7 +242,7 @@ class ApiClient:
             raise Unavailable("The integration returned an invalid response.")
         return ApiCallResult(
             endpoint=endpoint,
-            url=full_url,
+            url=PROVIDER_API_ORIGIN + path,
             request_body=body,
             status_code=resp.status_code,
             response_json=resp_json,
