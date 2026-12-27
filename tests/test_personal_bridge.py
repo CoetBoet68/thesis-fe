@@ -88,6 +88,9 @@ class PersonalBridgeTests(base.WorkspaceFixture):
             "/jira/issues:search": {"issues": [{"key": "LAB-6", "summary": "Task"}]},
             "/gcal/events:list": {"events": [{"id": "event", "summary": "Review"}]},
         }.get(route, {"id": 3})
+        if route == "/github/pulls:list" and payload.get("pull_filter"):
+            wrapper = {"pull_filter": payload["pull_filter"], "pulls": data}
+            data = getattr(self, "filtered_response", wrapper)
         if self.exposed:
             data = {"body": self.tokens[name]}
         return base.response({"upstream": data}, self.provider_status)
@@ -130,8 +133,8 @@ class PersonalBridgeTests(base.WorkspaceFixture):
         for prompt, expected in (
             ("Which pull requests need my attention?", {"state": "open"}),
             ("Show open PRs across all repositories", {"state": "open"}),
-            ("Can you list my GitHub PRs?", {"state": "open"}),
-            ("List PRs for review", {"state": "open"}),
+            ("Can you list my GitHub PRs?", {"state": "open", "pull_filter": "authored"}),
+            ("List PRs for review", {"state": "open", "pull_filter": "required"}),
             ("List closed pull requests in TEAM/private", {"state": "closed", "repo": "private"}),
             ("Show PRs in project-2", {"state": "open", "repo": "project-2"}),
         ):
@@ -139,6 +142,74 @@ class PersonalBridgeTests(base.WorkspaceFixture):
                 reply = self.stream(prompt=prompt)[-1]
                 self.assertEqual(reply["type"], "done")
                 self.assertEqual(self.api_calls.pop(), ("/github/pulls:list", {"owner": "team", **expected}))
+        self.assertFalse(self.api_calls)
+
+    def test_account_wide_phrasing_does_not_invent_repository_or_owner(self):
+        self.unavailable = "/infer"
+        for prompt in (
+            "Can we see the open PRs across the whole GitHub workspace?",
+            "Do we have any open pull requests anywhere in our GitHub organisation?",
+            "What pull requests are still open across our GitHub repositories?",
+            "Across our GitHub account, which PRs are open right now?",
+            "I’d like a list of open pull requests from all the repos we have on GitHub.",
+            "Give me an overview of the pull requests that are open on GitHub, across all repos.",
+            "I'd like a list of open GitHub pull requests.",
+            "Please list all open pull requests in our organization.",
+            "Across my account, what open PRs do we have open?",
+        ):
+            with self.subTest(prompt=prompt):
+                reply = self.stream(prompt=prompt)[-1]
+                self.assertEqual(reply["type"], "done")
+                self.assertEqual(self.api_calls.pop(), ("/github/pulls:list", {"owner":"team", "state":"open"}))
+                self.assertIn("private#5", reply["message"]["content"])
+
+    def test_personal_and_required_reviews_are_distinct(self):
+        self.unavailable = "/infer"
+        for prompt, choice, label, repo in (
+            ("What pull requests still need review in my GitHub repositories?", "required", "before merge", None),
+            ("Which PRs are awaiting my review?", "requested", "directly from you", None),
+            ("Which PRs do I need to review in team/private?", "requested", "directly from you", "private"),
+            ("Any unreviewed PRs in private?", "unreviewed", "without any reviews", "private"),
+            ("List my open pull requests.", "authored", "authored by you", None),
+            ("Are there any open PRs for me on GitHub?", "assigned", "assigned to you", None),
+            ("Which PRs are assigned to me in team/private?", "assigned", "assigned to you", "private"),
+        ):
+            with self.subTest(prompt=prompt):
+                reply = self.stream(prompt=prompt)[-1]
+                self.assertEqual(reply["type"], "done")
+                self.assertIn(label, reply["message"]["content"])
+                self.assertIn("private#5", reply["message"]["content"])
+                target = {"owner": "team", "state": "open", "pull_filter": choice}
+                if repo:
+                    target["repo"] = repo
+                self.assertEqual(self.api_calls.pop(), ("/github/pulls:list", target))
+
+    def test_missing_filter_or_rollback_cannot_show_broader_results(self):
+        prompt = "Which PRs need my review?"
+        wider = [{"repo": "private", "title": "Unfiltered private result"}]
+        for response in (wider, [], {"pulls": wider}, {"pull_filter": "required", "pulls": wider},
+                         {"pull_filter": "requested", "pulls": None}):
+            self.filtered_response = response
+            events = self.stream(prompt=prompt)
+            self.assertEqual(events[-1]["type"], "error")
+            self.assertNotIn("Unfiltered private result", json.dumps([events, self.messages]))
+        self.filtered_response = {"pull_filter": "requested", "pulls": []}
+        content = self.stream(prompt=prompt)[-1]["message"]["content"]
+        self.assertIn("no open pull requests", content)
+        self.assertIn("directly from you", content)
+
+    def test_unsupported_or_combined_filters_never_return_broader_results(self):
+        self.mapping = {"endpoint": "/github/pulls:list", "state": "open", "pull_filter": "requested"}
+        for prompt in (
+            "Show open PRs for Jordan", "List PRs for review in other/private",
+            "What PRs need review from Alex?", "Which PRs are open from yesterday?",
+            "List my PRs assigned to me", "Show closed PRs awaiting review",
+            "List open PRs in team/private and team/other",
+            "Which PRs need review in repository ../private?",
+            "Find the open PRs with a label", "Show assigned PRs for someone",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
     def test_get_requires_the_exact_pull_request_in_the_selected_space(self):

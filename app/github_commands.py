@@ -22,23 +22,94 @@ _COMMENT = re.compile(
 _REQUEST = r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
 _GET = re.compile(rf"^{_REQUEST}(?:show|get|summarize|read|fetch|review)\s+(?:me\s+)?", _FLAGS)
 _LABEL = re.compile(r"^(?:the\s+)?(?:github\s+)?", _FLAGS)
+_SCOPE = (
+    r"(?:anywhere )?(?:in|on|across|from|for) "
+    r"(?:github|(?:all |the whole |the entire )?(?:the |our |my |this |your )?"
+    r"(?:github )?(?:account|organi[sz]ation|org|space|workspace|repos|repositories)"
+    r"(?: we have on github)?)"
+)
 _LIST = re.compile(
-    rf"{_REQUEST}(?:(?:show|list|get|find|fetch)\s+(?:me\s+)?)?"
-    r"(?:my\s+)?(?:github\s+)?(?:(?P<state>open|closed|all)\s+)?(?:github\s+)?(?:PRs|pull\s+requests)"
-    r"(?:\s+(?:for\s+(?:me|review)|(?:in|for|from|across|on)\s+(?:github|(?:all\s+)?(?:my\s+)?(?:repos|repositories))"
-    rf"|(?:in|for|from)\s+(?:(?:repo|repository)\s+)?{_REPO}))?\??",
+    rf"(?:{_SCOPE},? )?"
+    r"(?:(?:can|could|would) (?:you|we|i) )?(?:please )?"
+    r"(?:(?:show|list|get|find|fetch|display|check|see|give|bring up|pull up)(?: me| us)? "
+    r"|(?:which|what|are there|are|do (?:we|i) have) |i'd like (?:to see )?)?"
+    r"(?:(?:a list|an overview|a summary) of )?(?:the |any |our )?"
+    r"(?:all (?=(?:my |github )?(?:open|closed|unreviewed) ))?"
+    r"(?P<mine>my )?(?:github )?(?:(?P<state>open|closed|all|unreviewed) )?"
+    r"(?:github )?(?:PRs|pull requests)(?P<tail> .*)?",
     _FLAGS,
+)
+_ACCOUNT = re.compile(rf"(?:,? {_SCOPE})$", _FLAGS)
+_SINGLE_REPO = re.compile(rf" (?P<prep>in|from|for|on) (?P<label>repo |repository )?{_REPO}$", _FLAGS)
+_OPEN = re.compile(r"(?:(?:that )?are |do (?:we|i) have )?(?:still |currently )?open\b ?")
+_FILTERS = (
+    ("required", r"(?:(?:still )?(?:need|require) (?:a )?review(?: before merge)?|"
+                 r"for review|requiring review|needing review|awaiting review|pending review|waiting for review)"),
+    ("requested", r"(?:(?:still )?(?:need|require) my review|(?:awaiting|pending|for) my review|"
+                  r"waiting for my review|for me to review|(?:am i|was i) asked to review|"
+                  r"have i been asked to review|should i review|do i need to review)"),
+    ("assigned", r"(?:assigned to me|for me)"),
+    ("authored", r"(?:(?:authored|opened|created) by me|i (?:opened|created|authored))"),
+    ("unreviewed", r"(?:unreviewed|without (?:a |any )?reviews?|with no reviews?)"),
+)
+_LIST_HELP = (
+    "Use one GitHub filter, such as 'List PRs requiring review', "
+    "'Which PRs need my review?' or 'List open PRs in owner/repo'."
 )
 _COMMENT_HELP = "Specify one pull request and the exact comment, for example 'Comment on owner/repo#5: Ready.'"
 _GET_HELP = "Specify one repository and pull request, for example 'Show owner/repo#5'."
 
 
+def _listing(prompt: str) -> dict | None:
+    # Parse the complete question. Extra words may be a filter, a person or
+    # a repository. Never strip arbitrary words to make a broader query.
+    text = " ".join(prompt.replace("’", "'").split()).rstrip("?.!")
+    match = _LIST.fullmatch(text)
+    if not match:
+        return None
+    tail = match["tail"] or ""
+    if not match["mine"] and re.fullmatch(r" (?:need|deserve) (?:my |our )?attention", tail, _FLAGS):
+        # The free-form analysis path uses the mapper and summariser.
+        return None
+    fields = {}
+    if account := _ACCOUNT.search(tail):
+        tail = tail[:account.start()]
+        if tail.lower().endswith(" on github"):
+            tail = tail[:-len(" on github")]
+    elif repository := _SINGLE_REPO.search(tail):
+        # "for me", "from Jo" and "on Monday" are not repository names.
+        # Only "in" accepts an unqualified repository without a marker.
+        if repository["prep"].lower() == "in" or repository["owner"] or repository["label"]:
+            fields = {k: repository[k] for k in ("owner", "repo") if repository[k]}
+            tail = tail[:repository.start()]
+
+    state = (match["state"] or "open").lower()
+    choices = {"authored"} if match["mine"] else set()
+    if state == "unreviewed":
+        choices.add("unreviewed")
+        state = "open"
+    tail = re.sub(r" (?:right )?now$", "", tail.lower()).strip()
+    if _OPEN.match(tail):
+        if state != "open":
+            raise Unavailable(_LIST_HELP)
+        tail = _OPEN.sub("", tail)
+    if tail:
+        tail = re.sub(r"^(?:(?:that )?are |that )", "", tail)
+        choice = next((name for name, pattern in _FILTERS if re.fullmatch(pattern, tail)), None)
+        if not choice:
+            raise Unavailable(_LIST_HELP)
+        choices.add(choice)
+    if choices:
+        if len(choices) > 1 or state != "open":
+            raise Unavailable(_LIST_HELP)
+        fields["pull_filter"] = choices.pop()
+    return {"endpoint": LIST, "state": state, **fields}
+
+
 def parse(prompt: str) -> dict | None:
     prompt = prompt.strip()
-    listing = _LIST.fullmatch(prompt.removesuffix("."))
-    if listing:
-        return {"endpoint": LIST, "state": (listing["state"] or "open").lower(),
-                **{k: listing[k] for k in ("owner", "repo") if listing[k]}}
+    if listing := _listing(prompt):
+        return listing
 
     comment = _COMMENT.match(prompt)
     if comment:
@@ -80,8 +151,13 @@ def from_model(prompt: str, predicted: dict) -> dict:
     if endpoint == GET:
         raise Unavailable(_GET_HELP)
     if endpoint == LIST:
-        if re.search(r"[/#]|\b(?:in|for|from)\s+(?:repo(?:sitory)?\s+)?[a-z0-9._-]+\s*[?.]?$", prompt, _FLAGS):
-            raise Unavailable("Use 'List open pull requests' or 'List open pull requests in owner/repo'.")
+        if re.search(
+            r"[/#@]|\b(?:in|for|from|by|repo|repository|org|organization|organisation|"
+            r"assigned|review|reviews|reviewed|unreviewed|reviewer|authored|my(?!\s+attention\b))\b",
+            prompt,
+            _FLAGS,
+        ):
+            raise Unavailable(_LIST_HELP)
         return {key: predicted[key] for key in ("endpoint", "state", "page", "per_page", "sort", "direction")
                 if key in predicted}
     return predicted

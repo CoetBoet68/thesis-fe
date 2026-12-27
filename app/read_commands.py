@@ -44,6 +44,13 @@ jira tasks task latest recently recent new newest project project's board added 
 overview rundown need take like
 """.split())
 _PRS = frozenset("github open prs requests repos repositories across space remain".split())
+_PULL_DESCRIPTIONS = {
+    "required": "requiring review before merge",
+    "requested": "with a review requested directly from you",
+    "authored": "authored by you",
+    "assigned": "assigned to you",
+    "unreviewed": "without any reviews",
+}
 _AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
 _COMMENT_WORDS = frozenset("""
 issue ticket task jira people team say said who written comments comment replies
@@ -59,7 +66,8 @@ def overview_read(text):
             and words <= _GENERAL | _TASKS and not words.intersection({"before", "from", "with"})):
         return "jira"
     if (re.search(r"\b(?:prs|pull requests)\b", text) and "open" in words
-            and words <= _GENERAL | _PRS and not words.intersection({"in", "from", "for", "before", "with"})):
+            and words <= _GENERAL | _PRS
+            and not words.intersection({"in", "from", "for", "before", "with", "my", "review"})):
         return "github"
     if (words.intersection({"calendar", "meetings", "events", "agenda"})
             and re.search(r"\b(?:next|coming) (?:seven|7) days\b", text)
@@ -256,6 +264,13 @@ def grounded(endpoint, body, data, direct):
     if endpoint == PULLS:
         if not isinstance(data, list):
             raise Unavailable("GitHub did not return a list of pull requests.")
+        if body.get("pull_filter"):
+            description = _PULL_DESCRIPTIONS[body["pull_filter"]]
+            where = body["owner"] + ("/" + body["repo"] if "repo" in body else "")
+            scope = f"open pull requests {description} in {_plain(where)}"
+            if not data:
+                return f"GitHub returned no {scope}."
+            return f"Showing {scope}.\n\n" + pull_request_page(data, body["owner"])
         if not data:
             return "GitHub returned no pull requests for this query."
         return pull_request_page(data, body["owner"]) if direct else None
