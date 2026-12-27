@@ -468,15 +468,22 @@ def execute(turn: Turn):
         }
         start = monotonic()
         text = []
+        issue = read_commands.requested_issue(turn.prompt, turn.endpoint, response)
         for chunk in clean_chunks(llm.stream_summarization(payload)):
             if chunk:
                 text.append(chunk)
-                yield line({"type": "delta", "text": chunk})
+                if issue is None:
+                    yield line({"type": "delta", "text": chunk})
         content = "".join(text).rstrip()
         if not content.strip():
             raise ValueError("Empty summary")
         elapsed = monotonic() - start
         turn.meta["llm"] = {"latency_seconds": elapsed, "error": None}
+        if issue is not None:
+            answer = read_commands.checked_issue_answer(issue, content)
+            turn.meta["llm"]["issue_key_corrected"] = answer != content
+            content = answer
+            yield line({"type": "delta", "text": content})
         yield phase(stage, payload, {"text": content}, elapsed)
         yield finish(turn.chat_id, content, turn.meta)
     except Unavailable as exc:

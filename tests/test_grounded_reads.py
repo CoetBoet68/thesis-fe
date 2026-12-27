@@ -1,4 +1,5 @@
 from urllib.parse import urlsplit
+from unittest.mock import patch
 from uuid import uuid4
 
 import test_workspace as base
@@ -8,6 +9,8 @@ from services.api_client import Unavailable
 
 class GroundedReads(base.WorkspaceFixture):
     def service(self, method, url, **kwargs):
+        if urlsplit(url).path == "/personal/jira/issues:search" and hasattr(self, "issue"):
+            return base.response({"upstream": {"issues": [self.issue]}})
         if urlsplit(url).path == "/personal" + reads.COMMENTS:
             self.api_calls.append((reads.COMMENTS, kwargs["json"]))
             return base.response({"upstream": {"comments": [{"author": "Alex",
@@ -176,3 +179,45 @@ class GroundedReads(base.WorkspaceFixture):
         self.assertEqual(events[-1]["type"], "done")
         self.assertEqual(events[-1]["message"]["meta"]["mapper"]["explicit_intent"], "jira_context")
         self.assertEqual(self.api_calls.pop(), ("/jira/issues:search", {"text": "latency"}))
+
+    def test_scoped_read_order_and_ambiguity_before_model(self):
+        self.unavailable = "/infer"
+        for text in ("On KAN-6, could you read the comments?", "For KAN-6 show me the discussion.",
+                     "I'd like to see what's been posted under kan-6 in Jira."):
+            event = self.stream(prompt=text)[-1]
+            self.assertEqual(event["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6"}))
+        for text in ("Not sure whether KAN-8 or KAN-9. Please read the comments.",
+                     "I need the comments on a Jira issue but I forget its key.",
+                     "For KAN-6, list comments with an attachment.",
+                     "For KAN-6, show comments before March."):
+            with self.assertRaises(Unavailable):
+                reads.comments(text, lambda: [])
+        self.assertFalse(self.api_calls)
+
+    def test_overview_accepts_synonyms_but_still_excludes_filters(self):
+        for text in ("Give me an overview of Jira tasks", "Can we take a look at recent Jira tasks?"):
+            self.assertEqual(reads.shortcut(text), "jira")
+        for text in ("I need an overview of my Jira tasks", "Take a look at Jira tasks from last week"):
+            self.assertIsNone(reads.shortcut(text))
+
+    def test_explicit_key_is_preserved_in_deltas_and_history(self):
+        self.issue = {"key": "KAN-7", "status": "Blocked", "summary": "Check the parser"}
+        for words in (["Blocked"], ["KAN-", "7 is blocked"], ["KAN-", "88 is open"]):
+            with patch.object(base.pipeline.llm, "stream_summarization", return_value=iter(words)):
+                result = self.stream(prompt="Summarise the issue. Keep the issue key and status.")
+            self.assertEqual(result[-1]["type"], "done")
+            answer = "".join(e["text"] for e in result if e["type"] == "delta")
+            self.assertEqual(answer, result[-1]["message"]["content"])
+            self.assertEqual(answer.count("KAN-7"), 1)
+            self.assertNotIn("KAN-88", answer)
+
+    def test_no_issue_inference_across_pages_providers_or_opt_outs(self):
+        row = {"key":"KAN-7"}
+        for prompt, endpoint, data in [
+            ("Keep the key", "/jira/issues:search", {"issues":[row,row]}),
+            ("Keep the issue key", "/gcal/events:list", {"issues":[row]}),
+            ("Omit the issue key", "/jira/issues:search", {"issues":[row]}),
+            ("Include the title", "/jira/issues:search", {"issues":[row]}),
+        ]:
+            self.assertIsNone(reads.requested_issue(prompt, endpoint, data))

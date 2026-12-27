@@ -102,3 +102,5 @@ Use `Show comments on ABC-123` with an issue from the selected project. The resp
 The bridge recognises explicit Jira requests when the classifier suggests an unrelated provider. The trace keeps the original prediction and records any explicit intent used by the mapper. A read cannot become a write. Requests for the newest or oldest comments retain their sort direction. Follow-ups still require the same conversation and connection revision.
 
 Use `Comment on ABC-123: Ready to review.` with a key in the selected project. The confirmation shows the literal comment and destination even if the mapper abstains. A proposed write requires approval. Unsupported requests should be clarified before proceeding.
+
+For a single Jira search result, a request to retain the issue key holds the answer until the key is checked. The bridge restores a missing key and replaces an answer containing another key with the verified key, title and status. This decision appears in the message trace. Other questions continue to stream normally.
