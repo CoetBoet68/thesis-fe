@@ -8,6 +8,57 @@ from services.api_client import Unavailable
 
 
 class GroundedReads(base.WorkspaceFixture):
+    def test_invalid_details_cannot_fall_back_to_a_broad_search(self):
+        self.mapping = {"endpoint": "/jira/issues:search"}
+        self.unavailable = "/infer"
+        for question in ("Summarise Jira ticket KAN-81 or KAN-82",
+                         "Summarise Jira ticket K\u0410N-82 in one sentence",
+                         "Delete the comments on that issue",
+                         "List Jira tasks for a different project"):
+            self.assertEqual(self.stream(prompt=question)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_personal_variants_keep_the_same_assignee(self):
+        self.page = {"assigned_to_me": True, "issues": []}
+        for question in ("Show the Jira tasks assigned to me.", "What are my Jira tasks?",
+                         "Can I see my recent tasks in Jira?"):
+            self.assertEqual(self.stream(prompt=question)[-1]["type"], "done")
+            self.assertTrue(self.api_calls[-1][1]["assigned_to_me"])
+
+    def test_scoped_issue_dialogue_refetches_and_forgets(self):
+        key = "KAN-39"
+        issue = {"key": key, "summary": "Check the flywheel", "status": "Open"}
+        self.page = {"issue_id": key, "issues": [issue]}
+        with patch.object(base.pipeline.llm, "stream_summarization",
+                          side_effect=lambda payload: iter([key, " is ", payload["input"]["api"]["response"]["issues"][0]["status"]])):
+            reply = self.stream(prompt="Summarise Jira issue KAN-39 in one sentence")[-1]
+            self.assertEqual(reply["message"]["content"], "KAN-39 is Open")
+            issue["status"] = "Done"
+            reply = self.stream(prompt="What's its status?")[-1]
+            self.assertEqual(reply["message"]["content"], "KAN-39 is Done")
+            self.assertEqual(self.api_calls, [("/jira/issues:search", {"issue_id": key})]*2)
+            reply = self.stream(prompt="Read the comments on it")[-1]
+            self.assertEqual(reply["type"], "done")
+            self.assertEqual(self.api_calls[-1], (reads.COMMENTS, {"issue_id": key}))
+            self.messages[-1]["meta"]["read_scope"] = "different account"
+            self.assertEqual(self.stream(prompt="Summarise that ticket")[-1]["type"], "error")
+            self.assertEqual(self.stream(prompt="Summarise Jira issue LAB-13")[-1]["type"], "error")
+            self.assertEqual(len(self.api_calls), 3)
+
+    def test_issue_dialogue_refuses_broad_or_unacknowledged_search(self):
+        row = {"key": "KAN-30", "summary": "unrelated title", "status": "Done"}
+        with patch.object(base.pipeline.llm, "stream_summarization") as model:
+            for page in ({"issues": [row]}, {"issue_id": "KAN-30", "issues": [row, row]},
+                         {"issue_id": "KAN-30", "issues": [{**row, "key": "KAN-31"}]},
+                         {"issue_id": "KAN-30", "issues": [{**row, "status": ""}]}):
+                self.page = page
+                events = self.stream(prompt="What is the status of KAN-30?")
+                self.assertEqual(events[-1]["type"], "error")
+                self.assertNotIn("unrelated title", str(events))
+            model.assert_not_called()
+        with self.assertRaises(Unavailable):
+            reads.validate("Find my tasks", {"endpoint": "/jira/issues:search","issue_id":"KAN-77"})
+
     def service(self, method, url, **kwargs):
         if urlsplit(url).path == "/personal/jira/issues:search" and hasattr(self, "page"):
             self.api_calls.append(("/jira/issues:search", kwargs["json"]))
@@ -33,6 +84,45 @@ class GroundedReads(base.WorkspaceFixture):
         self.targets["jira"]["id"] = "new-site"
         self.assertEqual(self.stream(prompt="Show comments on that issue")[-1]["type"], "error")
         self.assertFalse(self.api_calls)
+
+    def test_follow_up_variants_require_a_current_read(self):
+        self.unavailable = "/infer"
+        prompts = (
+            "List all Jira comments for it.",
+            "What did people comment on that Jira ticket?",
+            "Display that ticket’s comments.",
+            "Read out the comments on that issue.",
+            "Get the comment history for this ticket.",
+            "Can I read the comments attached to that issue?",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.messages.clear()
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+                self.assertFalse(self.api_calls)
+                self.assertEqual(self.stream(prompt="List comments on KAN-6")[-1]["type"], "done")
+                self.api_calls.clear()
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "done")
+                self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6"}))
+                self.messages[-1]["meta"]["read_scope"] = "old"
+                self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+                self.assertFalse(self.api_calls)
+
+    def test_meeting_queries_and_filters(self):
+        self.unavailable = "/infer"
+        self.assertEqual(reads.shortcut("Can we go over the latest Jira tasks before we wrap up?"), "jira")
+        for prompt in ("Can we go over my latest Jira tasks?", "Go over latest Jira tasks before Monday"):
+            self.assertIsNone(reads.shortcut(prompt))
+        for prompt in ("KAN-30 came up earlier. Can I see its comments?",
+                       "The issue key you need is kan-30. Go ahead and list its replies."):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-30"}))
+        for prompt in ("OUT-30 came up earlier. Can I see its comments?",
+                       "KAN-30 and KAN-31 came up earlier. Can I see its comments?",
+                       "KAN-30 came up earlier. Can I see its comments by Max?",
+                       "Display that ticket's replies since noon."):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+            self.assertFalse(self.api_calls)
 
     def test_only_previous_response_in_same_account(self):
         for mutate in ("unrelated", "new user", "changed revision", "incomplete turn"):

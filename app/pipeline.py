@@ -252,6 +252,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             return
         read = None if command else (
             read_commands.assigned_tasks(prompt)
+            or read_commands.issue_read(prompt, lambda: history.list_messages(chat_id))
             or read_commands.comments(prompt, lambda: history.list_messages(chat_id))
         )
         if read:
@@ -418,6 +419,9 @@ def execute(turn: Turn):
             and "upstream" in result.response_json
         )
         response = public_data(result.response_json["upstream"]) if ok else None
+        if ok and turn.endpoint == "/jira/issues:search" and "issue_id" in turn.body:
+            read_commands.require_issue(response, turn.body["issue_id"])
+            turn.meta.update(read_scope=read_commands.scope_tag(), read_issue=turn.body["issue_id"])
         if (ok and turn.endpoint == "/jira/issues:search" and turn.body.get("assigned_to_me")
                 and (not isinstance(response, dict) or response.get("assigned_to_me") is not True)):
             # A rolled-back API can silently ignore newer search fields.

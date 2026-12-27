@@ -13,9 +13,10 @@ _PREFIX = re.compile(r"^(?:(?:can|could|would) you )?(?:please )?", re.I | re.AS
 _VIEW = r"(?:(?:list|show|get|display|find|fetch|read|give|bring up|pull up)(?: me)? )?"
 _WEEK = r"(?:over |during |in |for )?(?:the )?(?:next|coming) (?:seven|7) days"
 _ASK = re.compile(
-    r"(?:(?:show|display|list|read|get|fetch|pull up|give|find|see)(?: me)? |"
+    r"(?:what did (?:people|the team) comment|"
+    r"(?:(?:show|display|list|read(?: out)?|get|fetch|pull up|give|find|see)(?: me)? |"
     r"(?:can i |i'd like to )(?:read|see) |(?:what|which|are there|who) )?"
-    r"(?:all |any |the |jira |the jira )?(?:comments|replies|comment history)\b"
+    r"(?:all |any |the )?(?:jira )?(?:comments|replies|comment history))\b"
 )
 _LIST = re.compile(
     _ASK.pattern
@@ -44,9 +45,16 @@ jira tasks task latest recently recent new newest project project's board added 
 overview rundown need take like
 """.split())
 _PRS = frozenset("github open prs requests repos repositories across space remain".split())
+_PULL_DESCRIPTIONS = {
+    "required": "requiring review before merge",
+    "requested": "with a review requested directly from you",
+    "authored": "authored by you",
+    "assigned": "assigned to you",
+    "unreviewed": "without any reviews",
+}
 _AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
 _COMMENT_WORDS = frozenset("""
-issue ticket task jira people team say said who written comments comment replies
+issue ticket task jira people team say said who written comments comment replies anybody
 commented discussion thread someone anyone left posted been about those what were under like
 """.split())
 
@@ -59,7 +67,8 @@ def overview_read(text):
             and words <= _GENERAL | _TASKS and not words.intersection({"before", "from", "with"})):
         return "jira"
     if (re.search(r"\b(?:prs|pull requests)\b", text) and "open" in words
-            and words <= _GENERAL | _PRS and not words.intersection({"in", "from", "for", "before", "with"})):
+            and words <= _GENERAL | _PRS
+            and not words.intersection({"in", "from", "for", "before", "with", "my", "review"})):
         return "github"
     if (words.intersection({"calendar", "meetings", "events", "agenda"})
             and re.search(r"\b(?:next|coming) (?:seven|7) days\b", text)
@@ -98,7 +107,9 @@ def additional_comment_read(text):
 def assigned_tasks(prompt):
     """Only explicit personal reads use the active Jira assignee filter."""
     text = clean(prompt)
-    if re.fullmatch(_VIEW + r"(?:my (?:recent )?jira tasks|(?:recent )?jira tasks assigned to me)", text):
+    if re.fullmatch(r"(?:" + _VIEW + r"|what are |can i see |which are )"
+                    r"(?:my (?:recent )?(?:jira tasks|tasks in jira)|"
+                    r"(?:the )?(?:recent )?jira tasks assigned to me)", text):
         return {"endpoint": "/jira/issues:search", "assigned_to_me": True, "issue_types": ["Task"], "maxResults": 5}
     if (re.search(r"\bjira\b", text) and re.search(r"\btasks\b", text)
             and re.search(r"\b(?:my (?:\w+ )*tasks|assigned to me)\b", text)
@@ -110,6 +121,9 @@ def assigned_tasks(prompt):
 def shortcut(prompt):
     """Reuse the actual overview filters only for equivalent requests."""
     text = clean(prompt)
+    if re.fullmatch(r"(?:(?:can|could) we )?go over (?:the )?(?:latest |recent )?jira tasks"
+                    r"(?: before we (?:wrap up|finish))?", text):
+        return "jira"
     if re.fullmatch(r"(?:are there any|which|what) (?:open )?(?:github )?(?:prs|pull requests)"
                     r"(?: are open)? on github", text):
         return "github"
@@ -162,6 +176,26 @@ def comments(prompt, previous):
 
 
 def _comments(text, prompt, previous):
+    if re.fullmatch(r"(?:(?:list|read|show|get|display) (?:me )?its (?:comments|replies)|"
+                    r"(?:and )?what did (?:the team|people) say (?:on|about) (?:that|this) (?:ticket|issue))", text):
+        return {"endpoint": COMMENTS, "issue_id": previous_issue(prompt, previous)}
+    if feedback := re.fullmatch(
+            r"what feedback did (?:the team|people) leave on (?:issue |ticket )?([a-z][a-z0-9_]*-[1-9][0-9]*)", text):
+        return {"endpoint": COMMENTS, "issue_id": feedback[1].upper()}
+    # Keep an explicit issue in a meeting preface. A possessive without
+    # a key must go through the same account and chat checks as a pronoun.
+    named = re.fullmatch(
+        r"(?:(?:the )?(?:issue|ticket)(?: key)?(?: you need)? is )?"
+        r"(?P<key>[a-z][a-z0-9_]*-[1-9][0-9]*)(?: came up earlier)?[.!] "
+        r"(?:(?:can|could) (?:we|i) |(?:please )?go ahead and |please )?"
+        r"(?:see|read|list|show|display|get|fetch) its (?:comments|replies|comment history)", text,
+    )
+    if named:
+        return {"endpoint": COMMENTS, "issue_id": named["key"].upper()}
+    text = re.sub(
+        r"^(?:read|list|show|display|get|fetch) ((?:this|that|the same) (?:jira )?(?:issue|ticket))'s "
+        r"(comments|replies|comment history)$", r"read \2 on \1", text,
+    )
     match = _LIST.fullmatch(text)
     if not match:
         extra = additional_comment_read(text)
@@ -171,17 +205,62 @@ def _comments(text, prompt, previous):
     if match["key"]:
         key = match["key"].upper()
     else:
-        # Only the immediately preceding completed read in this chat is eligible.
-        rows = previous()
-        if (len(rows) < 3 or rows[-1].get("role") != "user" or rows[-1].get("content") != prompt
-                or rows[-2].get("role") != "assistant" or rows[-3].get("role") != "user"):
-            raise Unavailable(_HELP)
-        meta = rows[-2].get("meta") or {}
-        key = meta.get("read_issue", "")
-        if (meta.get("read_scope") != scope_tag() or not isinstance(key, str)
-                or not _KEY.fullmatch(key) or (meta.get("api") or {}).get("endpoint") != COMMENTS):
-            raise Unavailable(_HELP)
+        key = previous_issue(prompt, previous)
     return {"endpoint": COMMENTS, "issue_id": key}
+
+
+def previous_issue(prompt, previous):
+    """Resolve a single verified read on this connection. Never parse generated prose."""
+    rows = previous()
+    if (len(rows) < 3 or rows[-1].get("role") != "user" or rows[-1].get("content") != prompt
+            or rows[-2].get("role") != "assistant" or rows[-3].get("role") != "user"):
+        raise Unavailable(_HELP)
+    meta = rows[-2].get("meta") or {}
+    key = meta.get("read_issue", "")
+    api = meta.get("api") or {}
+    if (meta.get("read_scope") != scope_tag() or not isinstance(key, str)
+            or not _KEY.fullmatch(key) or api.get("endpoint") not in (COMMENTS, "/jira/issues:search")
+            or api.get("status_code") != 200):
+        raise Unavailable(_HELP)
+    return key
+
+
+_DETAIL = re.compile(
+    r"(?:(?:in one sentence,? )?(?:summari[sz]e|give me a (?:short )?summary of)"
+    r"|(?:what is|what's) the (?:state|status) of|(?:what is|what's) happening with)"
+    r" (?:(?:the )?(?:jira )?(?:(?:issue|task|ticket) )?(?P<key>[a-z][a-z0-9_]*-[1-9]\d*)"
+    r"|(?:this|that|the same) (?:jira )?(?:issue|task|ticket)|it)(?: in (?:a|one) sentence)?", re.ASCII
+)
+
+
+def issue_read(prompt, previous):
+    text = re.sub(r"^(what's|what is) its (state|status)$", r"\1 the \2 of it", clean(prompt))
+    match = _DETAIL.fullmatch(text)
+    if not match:
+        # A model-proposed project overview cannot answer an unresolved request for one issue.
+        if (re.match(r"^(?:(?:in (?:one|a) sentence,? )?summari[sz]e|give me a (?:short )?summary of|"
+                     r"(?:what is|what's) (?:the (?:state|status) of|happening with))\b", text)
+                and re.search(r"\w[-‐‑–—]\d", text)
+                and not re.search(r"\b(?:github|pull request|pr)\b", text)):
+            raise Unavailable(_HELP)
+        if (re.match(r"^(?:delete|remove|edit|erase|modify|move|close|reopen)\b", text)
+                and re.search(r"\b(?:jira|ticket|issue|comments?|replies)\b", text)):
+            raise Unavailable("This Jira action is unavailable. No changes were made.")
+        if re.search(r"\bjira\b", text) and re.search(
+                r"\b(?:another|other|different|all|multiple|every|second|old|previous) projects?\b", text
+                ) and not re.search(r'[:“"]', text):
+            raise Unavailable("Only the selected Jira project is available.")
+        return None
+    key = match["key"].upper() if match["key"] else previous_issue(prompt, previous)
+    return {"endpoint": "/jira/issues:search", "issue_id": key}
+
+
+def require_issue(data, key):
+    rows = data.get("issues") if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or len(rows) != 1 or data.get("issue_id") != key
+            or not isinstance(rows[0], dict) or rows[0].get("key") != key
+            or not all(isinstance(rows[0].get(k), str) and rows[0][k].strip() for k in ("status", "summary"))):
+        raise Unavailable("Jira did not return the exact issue requested. No results were shown.")
 
 
 def jira_intent(prompt):
@@ -201,6 +280,8 @@ def jira_intent(prompt):
 
 
 def validate(prompt, mapping):
+    if mapping.get("endpoint") == "/jira/issues:search" and "issue_id" in mapping:
+        raise Unavailable(_HELP)  # Only an explicit command or a scoped follow-up may set this.
     # requested_mapping has already validated the explicit Jira comment command,
     # including the literal user-supplied body. Its prose is not an instruction.
     if mapping.get("endpoint") in WRITE_ENDPOINTS and mapping["endpoint"] != "/jira/issues/comments:add":
@@ -256,6 +337,13 @@ def grounded(endpoint, body, data, direct):
     if endpoint == PULLS:
         if not isinstance(data, list):
             raise Unavailable("GitHub did not return a list of pull requests.")
+        if body.get("pull_filter"):
+            description = _PULL_DESCRIPTIONS[body["pull_filter"]]
+            where = body["owner"] + ("/" + body["repo"] if "repo" in body else "")
+            scope = f"open pull requests {description} in {_plain(where)}"
+            if not data:
+                return f"GitHub returned no {scope}."
+            return f"Showing {scope}.\n\n" + pull_request_page(data, body["owner"])
         if not data:
             return "GitHub returned no pull requests for this query."
         return pull_request_page(data, body["owner"]) if direct else None

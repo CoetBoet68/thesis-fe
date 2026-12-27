@@ -83,6 +83,18 @@ The API service needs authenticated `/personal/` routes. The workspace and provi
 
 For GitHub, try `List open pull requests`, `List open pull requests in owner/repo`, or `Show owner/repo#5`. For a write, use `Comment on owner/repo#5: Ready for review.` with the correct repository and number. Confirm the linked PR and exact comment in the preview. The API checks that the repository belongs to the installation and the number identifies a pull request.
 
+The GitHub shortcut shows the selected installation's recent open pull requests. In chat, use one of these questions to narrow the results. Each filtered answer names the condition it used. Add `in owner/repo` at the end to search one repository within that installation.
+
+| Request | What the list includes |
+| --- | --- |
+| Which PRs need review? | Open pull requests that require review before merge |
+| Which PRs need my review? | Open pull requests where your GitHub identity was directly asked to review, excluding team-only requests |
+| List unreviewed PRs | Open pull requests without any reviews |
+| List my open pull requests | Open pull requests you authored |
+| Are there any open PRs for me? | Open pull requests assigned to you |
+
+These are separate [GitHub search filters](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests#search-by-pull-request-review-status-and-reviewer). The app checks that the provider API applied the same filter before showing the page, including empty responses. Deploy the API first. Older versions of the API do not confirm a filter, so a filtered read will show an error until the two services agree.
+
 For a Jira comment, use `Comment on KAN-123: Ready for review.` with the actual issue key and text. The server extracts one key and the comment after the colon from your request. Check the preview and confirm once. Ambiguous targets and keys outside the configured project are rejected. Debug mode keeps the original prediction for comparison when it differs from the proposed action.
 
 Use your initials to open account settings, change your password or sign out. Account creation is hidden and disabled by default. Each account sees only its own history. Use the sidebar to search by title, rename a chat or confirm its deletion. Use Cmd/Ctrl + K for search and Shift + Enter for a line break.
@@ -106,3 +118,7 @@ Use `Comment on ABC-123: Ready to review.` with a key in the selected project. T
 For a single Jira search result, a request to retain the issue key holds the answer until the key is checked. The bridge restores a missing key and replaces an answer containing another key with the verified key, title and status. This decision appears in the message trace. Other questions continue to stream normally.
 
 `List my Jira tasks` and `Show Jira tasks assigned to me` return up to five recent tasks for the active Jira identity within the selected project. The upstream API must acknowledge the assignment filter. A project-wide response from an older API is rejected before any row is displayed. `List Jira tasks` retains its existing project-wide meaning.
+
+### One Jira issue and a follow-up
+
+Ask "Summarise Jira issue ABC-123 in one sentence" using a key from the active project. Then ask "What's its status?" or "Read the comments on that ticket". A follow-up uses the key from the last successful issue or comment read in this chat, scoped to this user and the unchanged Jira connection. Each request fetches current data. Changing connections, intervening turns, project mismatches, missing acknowledgement from an older API and ambiguous references prevent reuse. A proposed write still needs a destination, content and explicit approval.

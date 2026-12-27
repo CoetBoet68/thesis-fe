@@ -188,7 +188,7 @@ class ApiClient:
                 normalized.pop("jql", None)
                 normalized.pop("cloud_id", None)
                 normalized.pop("project", None)
-                if "/comments:" in endpoint and not re.fullmatch(
+                if ("/comments:" in endpoint or "issue_id" in normalized) and not re.fullmatch(
                     re.escape(project) + r"-[1-9][0-9]*", normalized.get("issue_id", ""), re.I | re.ASCII
                 ):
                     raise Unavailable("Use an issue from the selected Jira project.")
@@ -240,6 +240,17 @@ class ApiClient:
             resp_json = {}
         if headers["X-Provider-Token"] in json.dumps(resp_json):
             raise Unavailable("The integration returned an invalid response.")
+        if endpoint == "/github/pulls:list" and body.get("pull_filter") and 200 <= resp.status_code < 300:
+            # Confirm the API applied the filter before any content reaches
+            # history, a debugging event or the model. Old APIs return a list.
+            filtered = resp_json.get("upstream") if isinstance(resp_json, dict) else None
+            if (
+                not isinstance(filtered, dict)
+                or filtered.get("pull_filter") != body["pull_filter"]
+                or not isinstance(filtered.get("pulls"), list)
+            ):
+                raise Unavailable("GitHub did not confirm the requested filter. No results were shown.")
+            resp_json["upstream"] = filtered["pulls"]
         return ApiCallResult(
             endpoint=endpoint,
             url=PROVIDER_API_ORIGIN + path,
