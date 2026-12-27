@@ -173,7 +173,7 @@ def shortcut_markdown(shortcut: str, items: list[dict], owner: str = "") -> str:
     }[shortcut]
     if not items:
         return empty
-    lines = [f"**{heading}**", ""]
+    lines = [f"**{heading}** · up to five results", ""]
     for item in items:
         calendar = shortcut == "calendar"
         title = _plain(item["title"])
@@ -184,4 +184,18 @@ def shortcut_markdown(shortcut: str, items: list[dict], owner: str = "") -> str:
         detail = _event_time(item) if calendar else title
         state = f" ({_plain(item['status'])})" if item["status"] else ""
         lines.append(f"- {label} — {detail}{state}")
+    return "\n".join(lines)
+
+
+def pull_request_page(data, owner):
+    """Display GitHub's page in the returned order, with validated links only."""
+    noun = "pull request" if len(data) == 1 else "pull requests"
+    lines = [f"**{len(data)} {noun} returned by GitHub**", ""]
+    for raw in data:
+        row = _github(raw, owner)
+        label = _plain(row["id"])
+        if row["url"]:
+            label = f"[{label}]({row['url']})"
+        state = f" ({_plain(row['status'])})" if row["status"] else ""
+        lines.append(f"- {label} — {_plain(row['title'])}{state}")
     return "\n".join(lines)

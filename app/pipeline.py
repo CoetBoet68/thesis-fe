@@ -9,6 +9,7 @@ from threading import Lock
 from time import monotonic
 
 import github_commands
+import read_commands
 import requests
 from config import settings
 from overview import shortcut_markdown, shortcut_read
@@ -243,6 +244,20 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
     stage = "bert"
     try:
         command = github_commands.parse(prompt)
+        match = None if command else read_commands.shortcut(prompt)
+        if match:
+            if match not in provider_scope.get().accounts:
+                raise Unavailable("Connect the requested service first.")
+            yield from run_shortcut(chat_id, match)
+            return
+        read = None if command else read_commands.comments(prompt, lambda: history.list_messages(chat_id))
+        if read:
+            endpoint, body = api.prepare_mapping(read)
+            yield from execute(Turn(
+                chat_id, prompt, "jira_context", datetime.now(timezone.utc).isoformat(),
+                endpoint, body, {"source": "jira"}, provider_scope.get().binding,
+            ))
+            return
         if command:
             endpoint, body = api.prepare_mapping(command)
             intent = "github_action" if endpoint == github_commands.COMMENT else "github_context"
@@ -287,6 +302,7 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 f"Try `Comment on {example}: Ready for review.` No changes were made.",
             )
             return
+        read_commands.validate(prompt, mapping)
         endpoint, body = api.prepare_mapping(mapping)
         meta = {
             "bert": {
@@ -407,6 +423,12 @@ def execute(turn: Turn):
             "latency_seconds": result.latency_seconds,
             "error": None,
         }
+        answer = read_commands.grounded(turn.endpoint, turn.body, response, turn.meta.get("source") == "github")
+        if answer is not None:
+            if turn.endpoint == read_commands.COMMENTS:
+                turn.meta.update(read_scope=read_commands.scope_tag(), read_issue=turn.body["issue_id"])
+            yield finish(turn.chat_id, public_data(answer), turn.meta)
+            return
         if turn.endpoint in (_COMMENT, github_commands.COMMENT):
             if turn.endpoint == _COMMENT:
                 provider, key = "Jira", turn.body["issue_id"]

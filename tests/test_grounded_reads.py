@@ -1,0 +1,138 @@
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import test_workspace as base
+import read_commands as reads
+from services.api_client import Unavailable
+
+
+class GroundedReads(base.WorkspaceFixture):
+    def service(self, method, url, **kwargs):
+        if urlsplit(url).path == "/personal" + reads.COMMENTS:
+            self.api_calls.append((reads.COMMENTS, kwargs["json"]))
+            return base.response({"upstream": {"comments": [{"author": "Alex",
+                                  "body": "See [this](https://bad.example)\n# hello"}]}})
+        return super().service(method, url, **kwargs)
+
+    def test_scoped_comments(self):
+        self.unavailable = "/infer"
+        for prompt in ("List comments on kan-42.", "Show comments on that ticket", "Read the comments on it"):
+            reply = self.stream(prompt=prompt)[-1]
+            self.assertEqual(reply["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-42"}))
+            output = reply["message"]["content"]
+            self.assertIn("KAN-42", output)
+            self.assertNotIn("[this](", output)
+            self.assertNotIn("\n# hello", output)
+        self.targets["jira"]["id"] = "new-site"
+        self.assertEqual(self.stream(prompt="Show comments on that issue")[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_only_previous_response_in_same_account(self):
+        for mutate in ("unrelated", "new user", "changed revision", "incomplete turn"):
+            self.messages.clear()
+            self.assertEqual(self.stream(prompt="Read comments on KAN-6")[-1]["type"], "done")
+            self.api_calls.clear()
+            if mutate == "new user":
+                self.user = self.user.model_copy(update={"id": str(uuid4())})
+                self.client.headers["X-Workspace-User"] = self.user.id
+            elif mutate == "changed revision":
+                self.messages[-1]["meta"]["read_scope"] = "old"
+            elif mutate == "unrelated":
+                self.messages.extend([{"role": "user"}, {"role": "assistant", "meta": {}}])
+            else:
+                self.messages.append({"role": "user", "content": "other request"})
+            reply = self.stream(prompt="Show comments on that issue")[-1]
+            self.assertEqual(reply["type"], "error")
+            self.assertFalse(self.api_calls)
+
+    def test_ambiguous_missing_mismatched_and_cross_project(self):
+        self.mapping = {"endpoint": reads.COMMENTS, "issue_id": "KAN-2"}
+        for prompt in ("List comments on KAN-2 and KAN-3", "Show comments on that ticket",
+                       "List comments for ABC-91", "Show the replies on it",
+                       "Tell me about KAN-91", "What did the team say?",
+                       "List comments on KAN-2 since Monday"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error", prompt)
+        self.assertFalse(self.api_calls)
+
+    def test_do_not_silently_drop_conditions(self):
+        for prompt in ("Show comments on that ticket 99", "Show comments mentioning payroll on KAN-8",
+                       "List comments for KAN-3 with links", "List my Jira tasks"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_word_order_variations_and_filters(self):
+        for prompt, expected in (("Are any PRs open now?", "github"), ("Any new tasks in Jira?", "jira"),
+                                 ("My agenda over the next 7 days", "calendar")):
+            self.assertEqual(reads.shortcut(prompt), expected)
+        for prompt in ("List Jira tasks by Alex", "Which closed PRs are open?",
+                       "Show calendar events for Mia over the next seven days"):
+            self.assertIsNone(reads.shortcut(prompt))
+        self.assertEqual(self.stream(prompt="Did anyone comment on KAN-6?")[-1]["type"], "done")
+        self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6"}))
+        for prompt in ("Who commented on KAN-6 and KAN-7?", "What comments are on KAN-4 with payroll?"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_no_overview_for_actions_or_personal_comment_filters(self):
+        for prompt in ("Can you schedule a meeting in the next 7 days?",
+                       "Schedule meetings during the coming seven days"):
+            self.assertIsNone(reads.shortcut(prompt))
+        self.mapping = {"endpoint": reads.COMMENTS, "issue_id":"KAN-6"}
+        for prompt in ("Show my comments on KAN-6", "What comments did I write on KAN-6?",
+                       "Can I write a comment on KAN-6?", "Read comments by Lee on KAN-6"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_read_cannot_turn_into_cross_provider_search_or_write(self):
+        for prompt in ("May we look at current tasks?", "Let’s see our open tickets."):
+            with self.assertRaises(Unavailable):
+                reads.validate(prompt, {"endpoint":"/jira/issues:create"})
+        for endpoint in (reads.PULLS, "/gcal/events:list", "/jira/issues:search"):
+            with self.assertRaises(Unavailable):
+                reads.validate("Comments for KAN-6?", {"endpoint":endpoint})
+
+    def test_read_verbs_inside_explicit_comment_are_inert(self):
+        for body in ("Please review this.", "I will check it tomorrow.", "See the attached report."):
+            event = self.stream(prompt="Comment on KAN-6: " + body)[-1]
+            self.assertEqual(event["type"], "confirm")
+            self.assertEqual(event["body"], {"issue_id": "KAN-6", "body": body})
+        self.assertFalse(self.api_calls)
+
+    def test_write_still_needs_approval(self):
+        self.mapping = {"endpoint": base.COMMENT_ENDPOINT, "issue_id": "KAN-2", "body": "Invented"}
+        reply = self.stream(prompt="Comment on KAN-7: Reviewed.")[-1]
+        self.assertEqual(reply["type"], "confirm")
+        self.assertEqual(reply["body"], {"issue_id": "KAN-7", "body": "Reviewed."})
+        self.mapping = {"endpoint": "/jira/issues:create", "summary": "Invented", "issuetype": "Task"}
+        self.assertEqual(self.stream(prompt="Which pull requests are open?")[-1]["type"], "done")
+        self.assertEqual(self.api_calls.pop()[0], reads.PULLS)
+        self.assertEqual(self.stream(prompt="Which tickets need QA?")[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_supported_lists_skip_inference(self):
+        self.unavailable = "/infer"
+        for prompt, expected in (("Show recent Jira tasks", "/jira/issues:search"),
+                                 ("List events for the next seven days", "/gcal/events:list"),
+                                 ("List open pull requests.", "/github/pulls:list")):
+            reply = self.stream(prompt=prompt)[-1]
+            self.assertEqual(reply["type"], "done")
+            self.assertEqual(self.api_calls.pop()[0], expected)
+        for prompt in ("Show Jira tasks about payroll", "List events on Tuesday",
+                       "List Jira tasks assigned to me", "Show next week's calendar"):
+            self.assertIsNone(reads.shortcut(prompt))
+
+    def test_nonempty_pull_list_keeps_freeform_summary(self):
+        self.mapping = {"endpoint": reads.PULLS, "state": "open"}
+        events = self.stream(prompt="Which pull requests need my attention?")
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertTrue(any(event.get("phase") == "llm" for event in events))
+        self.assertEqual(self.api_calls, [(reads.PULLS, {"owner": "demo", "state": "open"})])
+
+    def test_empty_pages_and_bad_data(self):
+        for endpoint, result in [(reads.PULLS, []), ("/gcal/events:list", {"events":[]}),
+                                 ("/jira/issues:search", {"issues":[]}), (reads.COMMENTS, {"comments":[]})]:
+            self.assertIn("returned no", reads.grounded(endpoint, {"issue_id":"ABC-5"}, result, False))
+        self.assertIsNone(reads.grounded("/gcal/events:list", {}, {}, False))
+        with self.assertRaises(Unavailable):
+            reads.grounded(reads.COMMENTS, {"issue_id":"ABC-5"}, {}, False)

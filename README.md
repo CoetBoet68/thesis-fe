@@ -90,3 +90,9 @@ Use your initials to open account settings, change your password or sign out. Ac
 Select a suggestion to preview a read-only query. Sending it unchanged uses the provider directly and saves a snapshot with source links. Editing the text switches to the normal intent, mapping, API and summarisation pipeline. Review the search filters if the results differ from what you expected. Free-text requests can be misclassified. Check the proposed target and details before confirming an external write. A pending action expires after five minutes or on server restart. If a response is interrupted, check the provider before retrying.
 
 The overview shows up to five recent Jira tasks, five recently updated open pull requests across the selected GitHub installation, and five events from the coming week. The GitHub chat shortcut covers the same installation. An earlier single-repository selection needs to be replaced in Connections. The calendar card uses browser time and saved shortcuts use UTC. Debug mode exposes request timing, model output and editable training examples. Saving an example does not start retraining.
+
+### Read commands and follow-ups
+
+A request such as `List recent Jira tasks` or `Show meetings for the next seven days` uses the selected overview feed and displays up to five results. GitHub list commands display the returned page. A successful empty list produces a direct reply. The bridge leaves free-form summaries to the model.
+
+Use `Show comments on ABC-123` with an issue from the selected project. The response displays comment previews from Jira. A follow-up such as `List comments on that ticket` is limited to the preceding successful comment read in this chat under the same user, connection revision and Jira destination. Missing or ambiguous references require a new explicit key. The bridge checks an inferred comment read against the key in the user's prompt. Writing a comment still requires the separate confirmation step.
