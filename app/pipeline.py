@@ -269,31 +269,38 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         yield status(stage)
         prediction = bert.infer_intent(prompt)
         yield phase(stage, {"text": prompt, "top_k": None}, prediction.raw, prediction.latency_seconds)
-        if not prediction.prediction:
+        # Resolve a literal comment independently of the model, while
+        # retaining the prediction for the conversation and feedback trace.
+        comment = requested_mapping(prompt, {"endpoint": _COMMENT}) if _COMMENT_PREFIX.match(prompt) else None
+        explicit = "jira_action" if comment else read_commands.jira_intent(prompt)
+        intent = explicit or prediction.prediction
+        if not intent:
             yield fail(chat_id, stage, "No intent detected. Try describing one task at a time.")
             return
 
         stage = "mapper"
         yield status(stage)
         result = mapper.infer_mapping(
-            intent=prediction.prediction,
+            intent=intent,
             prompt=prompt,
             ref_date=datetime.now(timezone.utc),
             max_new_tokens=256,
         )
         request = {
-            "intent": prediction.prediction,
+            "intent": intent,
             "prompt": prompt,
             "ref_date": result.ref_date_iso,
             "max_new_tokens": 256,
         }
         yield phase(stage, request, result.raw, result.latency_seconds)
-        if not isinstance(result.output_json, dict):
-            yield fail(
-                chat_id, stage, "The mapper could not identify an action. Try a more specific request."
-            )
+        if not comment and not isinstance(result.output_json, dict):
+            hint = "The mapper could not identify an action. Try a more specific request."
+            if intent in ("jira_context", "jira_action"):
+                hint = ("Specify one Jira request with a title, search term or issue key. "
+                        "For a comment use 'Comment on PROJECT-123: Your text'. No changes were made.")
+            yield fail(chat_id, stage, hint)
             return
-        mapping = requested_mapping(prompt, result.output_json)
+        mapping = comment or requested_mapping(prompt, result.output_json)
         if mapping is None:
             example = (jira_project() or "PROJECT") + "-123"
             yield fail(
@@ -302,6 +309,9 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 f"Try `Comment on {example}: Ready for review.` No changes were made.",
             )
             return
+        if explicit and (not str(mapping.get("endpoint")).startswith("/jira/")
+                         or (mapping["endpoint"] in WRITE_ENDPOINTS) != (explicit == "jira_action")):
+            raise Unavailable("The proposed action did not match the Jira request. No changes were made.")
         read_commands.validate(prompt, mapping)
         endpoint, body = api.prepare_mapping(mapping)
         meta = {
@@ -319,8 +329,10 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         }
         if mapping != result.output_json:
             meta["mapper"]["model_mapping"] = result.output_json
+        if explicit:
+            meta["mapper"]["explicit_intent"] = explicit
         turn = Turn(
-            chat_id, prompt, prediction.prediction, result.ref_date_iso, endpoint, body, meta,
+            chat_id, prompt, intent, result.ref_date_iso, endpoint, body, meta,
             provider_scope.get().binding,
         )
     except Unavailable as exc:

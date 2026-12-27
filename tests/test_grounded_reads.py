@@ -136,3 +136,43 @@ class GroundedReads(base.WorkspaceFixture):
         self.assertIsNone(reads.grounded("/gcal/events:list", {}, {}, False))
         with self.assertRaises(Unavailable):
             reads.grounded(reads.COMMENTS, {"issue_id":"ABC-5"}, {}, False)
+
+    def test_jira_sort_direction_follows_the_requested_issue(self):
+        for suffix, order in [(", newest first", "created DESC"), (" oldest first", "created ASC"),
+                              (" in reverse chronological order", "created DESC"),
+                              (", in decreasing order of creation time", "created DESC"),
+                              (" increasing order", "created ASC")]:
+            event = self.stream(prompt="List comments on KAN-6" + suffix)[-1]
+            self.assertEqual(event["type"], "done")
+            self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6", "orderBy": order}))
+        for invalid in ("Show comments on KAN-6 by Paul, newest first",
+                        "List comments on KAN-6 and KAN-7 oldest first",
+                        "List comments on KAN-6 newest first oldest first"):
+            self.assertEqual(self.stream(prompt=invalid)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_literal_comment_handles_abstention_and_never_auto_posts(self):
+        self.mapping = None
+        reply = self.stream(prompt="Comment on KAN-6: Review GitHub after lunch.")[-1]
+        self.assertEqual(reply["type"], "confirm")
+        self.assertEqual(reply["body"], {"issue_id": "KAN-6", "body": "Review GitHub after lunch."})
+        self.assertFalse(self.api_calls)
+
+    def test_explicit_intent_safeguards(self):
+        for text, expected in [('Find Jira issues about "latency"', "jira_context"),
+                               ('Please file a Jira bug: Triage GitHub links', 'jira_action'),
+                               ('Read Jira tickets and GitHub pull requests', None),
+                               ('Create a calendar meeting about Jira issues', None),
+                               ('List GitHub issues mentioning Jira', None),
+                               ('Find issues about "Jira"', None)]:
+            self.assertEqual(reads.jira_intent(text), expected)
+        prompt = 'Search Jira tickets for "latency"'
+        for endpoint in (reads.PULLS, '/jira/issues:create', '/gcal/events:list'):
+            self.mapping = {"endpoint": endpoint}
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+        self.mapping = {"endpoint": "/jira/issues:search", "text": "latency"}
+        events = self.stream(prompt=prompt)
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["message"]["meta"]["mapper"]["explicit_intent"], "jira_context")
+        self.assertEqual(self.api_calls.pop(), ("/jira/issues:search", {"text": "latency"}))
