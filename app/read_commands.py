@@ -54,7 +54,7 @@ _PULL_DESCRIPTIONS = {
 }
 _AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
 _COMMENT_WORDS = frozenset("""
-issue ticket task jira people team say said who written comments comment replies
+issue ticket task jira people team say said who written comments comment replies anybody
 commented discussion thread someone anyone left posted been about those what were under like
 """.split())
 
@@ -107,7 +107,9 @@ def additional_comment_read(text):
 def assigned_tasks(prompt):
     """Only explicit personal reads use the active Jira assignee filter."""
     text = clean(prompt)
-    if re.fullmatch(_VIEW + r"(?:my (?:recent )?jira tasks|(?:recent )?jira tasks assigned to me)", text):
+    if re.fullmatch(r"(?:" + _VIEW + r"|what are |can i see |which are )"
+                    r"(?:my (?:recent )?(?:jira tasks|tasks in jira)|"
+                    r"(?:the )?(?:recent )?jira tasks assigned to me)", text):
         return {"endpoint": "/jira/issues:search", "assigned_to_me": True, "issue_types": ["Task"], "maxResults": 5}
     if (re.search(r"\bjira\b", text) and re.search(r"\btasks\b", text)
             and re.search(r"\b(?:my (?:\w+ )*tasks|assigned to me)\b", text)
@@ -174,6 +176,12 @@ def comments(prompt, previous):
 
 
 def _comments(text, prompt, previous):
+    if re.fullmatch(r"(?:(?:list|read|show|get|display) (?:me )?its (?:comments|replies)|"
+                    r"(?:and )?what did (?:the team|people) say (?:on|about) (?:that|this) (?:ticket|issue))", text):
+        return {"endpoint": COMMENTS, "issue_id": previous_issue(prompt, previous)}
+    if feedback := re.fullmatch(
+            r"what feedback did (?:the team|people) leave on (?:issue |ticket )?([a-z][a-z0-9_]*-[1-9][0-9]*)", text):
+        return {"endpoint": COMMENTS, "issue_id": feedback[1].upper()}
     # Keep an explicit issue in a meeting preface. A possessive without
     # a key must go through the same account and chat checks as a pronoun.
     named = re.fullmatch(
@@ -221,7 +229,7 @@ _DETAIL = re.compile(
     r"(?:(?:in one sentence,? )?(?:summari[sz]e|give me a (?:short )?summary of)"
     r"|(?:what is|what's) the (?:state|status) of|(?:what is|what's) happening with)"
     r" (?:(?:the )?(?:jira )?(?:(?:issue|task|ticket) )?(?P<key>[a-z][a-z0-9_]*-[1-9]\d*)"
-    r"|(?:this|that|the same) (?:jira )?(?:issue|task|ticket)|it)(?: in one sentence)?", re.ASCII
+    r"|(?:this|that|the same) (?:jira )?(?:issue|task|ticket)|it)(?: in (?:a|one) sentence)?", re.ASCII
 )
 
 
@@ -229,6 +237,19 @@ def issue_read(prompt, previous):
     text = re.sub(r"^(what's|what is) its (state|status)$", r"\1 the \2 of it", clean(prompt))
     match = _DETAIL.fullmatch(text)
     if not match:
+        # A model-proposed project overview cannot answer an unresolved request for one issue.
+        if (re.match(r"^(?:(?:in (?:one|a) sentence,? )?summari[sz]e|give me a (?:short )?summary of|"
+                     r"(?:what is|what's) (?:the (?:state|status) of|happening with))\b", text)
+                and re.search(r"\w[-‐‑–—]\d", text)
+                and not re.search(r"\b(?:github|pull request|pr)\b", text)):
+            raise Unavailable(_HELP)
+        if (re.match(r"^(?:delete|remove|edit|erase|modify|move|close|reopen)\b", text)
+                and re.search(r"\b(?:jira|ticket|issue|comments?|replies)\b", text)):
+            raise Unavailable("This Jira action is unavailable. No changes were made.")
+        if re.search(r"\bjira\b", text) and re.search(
+                r"\b(?:another|other|different|all|multiple|every|second|old|previous) projects?\b", text
+                ) and not re.search(r'[:“"]', text):
+            raise Unavailable("Only the selected Jira project is available.")
         return None
     key = match["key"].upper() if match["key"] else previous_issue(prompt, previous)
     return {"endpoint": "/jira/issues:search", "issue_id": key}

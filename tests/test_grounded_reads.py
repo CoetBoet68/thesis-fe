@@ -8,6 +8,23 @@ from services.api_client import Unavailable
 
 
 class GroundedReads(base.WorkspaceFixture):
+    def test_invalid_details_cannot_fall_back_to_a_broad_search(self):
+        self.mapping = {"endpoint": "/jira/issues:search"}
+        self.unavailable = "/infer"
+        for question in ("Summarise Jira ticket KAN-81 or KAN-82",
+                         "Summarise Jira ticket K\u0410N-82 in one sentence",
+                         "Delete the comments on that issue",
+                         "List Jira tasks for a different project"):
+            self.assertEqual(self.stream(prompt=question)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
+    def test_personal_variants_keep_the_same_assignee(self):
+        self.page = {"assigned_to_me": True, "issues": []}
+        for question in ("Show the Jira tasks assigned to me.", "What are my Jira tasks?",
+                         "Can I see my recent tasks in Jira?"):
+            self.assertEqual(self.stream(prompt=question)[-1]["type"], "done")
+            self.assertTrue(self.api_calls[-1][1]["assigned_to_me"])
+
     def test_scoped_issue_dialogue_refetches_and_forgets(self):
         key = "KAN-39"
         issue = {"key": key, "summary": "Check the flywheel", "status": "Open"}
