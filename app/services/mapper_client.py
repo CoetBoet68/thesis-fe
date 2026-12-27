@@ -22,6 +22,7 @@ class MapperClient:
         prompt: str,
         ref_date: Optional[datetime] = None,
         max_new_tokens: int = 256,
+        context: str | None = None,
     ) -> MapperResult:
         ref_date = ref_date or datetime.now(timezone.utc)
         ref_date_iso = ref_date.isoformat().replace("+00:00", "Z")
@@ -31,6 +32,7 @@ class MapperClient:
             "prompt": prompt,
             "ref_date": ref_date_iso,
             "max_new_tokens": max_new_tokens,
+            "context": context,
         }
 
         start = time.perf_counter()

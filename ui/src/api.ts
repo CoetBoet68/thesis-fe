@@ -26,7 +26,7 @@ export type Message = {
 
 export type PhaseName = 'bert' | 'mapper' | 'api' | 'llm'
 export type Phase = { phase: PhaseName; request: Data; response: Data; ms: number }
-export type Confirmation = { token: string; endpoint: string; body: Data; destination?: string }
+export type Confirmation = { token: string; endpoint: string; body: Data; destination?: string; preview?: string }
 export type AskEvent =
   | { type: 'status'; phase: PhaseName }
   | ({ type: 'phase' } & Phase)

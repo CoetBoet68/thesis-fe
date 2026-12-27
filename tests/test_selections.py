@@ -4,7 +4,7 @@ import test_workspace as base
 import selections
 
 
-class SelectionTests(base.WorkspaceFixture):
+class SelectionTests(base.HybridFixture):
     def service(self, method, url, **kwargs):
         path = urlsplit(url).path.removeprefix("/personal")
         if path in (selections.SEARCH, selections.COMMENTS, selections.DETAIL):

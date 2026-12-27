@@ -32,7 +32,8 @@ with (
 ):
     import auth
     import main
-    import pipeline
+    import hybrid_baseline as pipeline
+    import pipeline as neural
     from services.api_client import READ_ENDPOINTS, WRITE_ENDPOINTS
 
 
@@ -86,8 +87,9 @@ class WorkspaceFixture(unittest.TestCase):
         self.addCleanup(main.app.dependency_overrides.clear)
         self.client = self.enterContext(TestClient(main.app, base_url="http://localhost:8501"))
         self.enterContext(patch("requests.sessions.Session.request", side_effect=self.service))
-        self.enterContext(patch.object(pipeline, "pending", pipeline.Confirmations()))
-        self.enterContext(patch.object(main, "pending", pipeline.pending))
+        backend = pipeline if isinstance(self, HybridFixture) else neural
+        self.enterContext(patch.object(backend, "pending", backend.Confirmations()))
+        self.enterContext(patch.object(main, "pending", backend.pending))
         self.mapping = {"endpoint": "/jira/issues:search"}
         self.api_calls = []
         self.messages = []
@@ -190,7 +192,15 @@ class WorkspaceFixture(unittest.TestCase):
         return [json.loads(line) for line in result.iter_lines()]
 
 
-class WorkspaceTests(WorkspaceFixture):
+class HybridFixture(WorkspaceFixture):
+    """Run historical command and response expectations only against the archived baseline."""
+    def setUp(self):
+        super().setUp()
+        for name in ("ask","confirm","private_notes","history","bert","mapper"):
+            self.enterContext(patch.object(main,name,getattr(pipeline,name)))
+
+
+class WorkspaceTests(HybridFixture):
     def test_chat_crud_and_health(self):
         self.assertEqual(self.client.get("/_stcore/health").text, "ok")
         self.assertEqual(self.client.get("/api/chats").json(), [{"id": 1, "name": "Demo"}])
@@ -340,9 +350,9 @@ class WorkspaceTests(WorkspaceFixture):
         token = self.stream()[-1]["token"]
         self.assertEqual(self.stream("confirm", token=token, approve=False)[-1]["type"], "done")
         self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
-        with patch("pipeline.monotonic", return_value=0):
+        with patch("hybrid_baseline.monotonic", return_value=0):
             token = self.stream()[-1]["token"]
-        with patch("pipeline.monotonic", return_value=301):
+        with patch("hybrid_baseline.monotonic", return_value=301):
             self.assertEqual(self.stream("confirm", token=token, approve=True)[-1]["type"], "error")
         token = self.stream()[-1]["token"]
         with ThreadPoolExecutor(max_workers=4) as pool:

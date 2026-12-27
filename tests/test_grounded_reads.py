@@ -7,7 +7,7 @@ import read_commands as reads
 from services.api_client import Unavailable
 
 
-class GroundedReads(base.WorkspaceFixture):
+class GroundedReads(base.HybridFixture):
     def test_invalid_details_cannot_fall_back_to_a_broad_search(self):
         self.mapping = {"endpoint": "/jira/issues:search"}
         self.unavailable = "/infer"

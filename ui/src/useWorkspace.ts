@@ -222,9 +222,10 @@ function createWorkspace(connected: boolean, userId: string, revision?: string) 
           case 'error':
             throw new Error(event.message)
           case 'confirm': {
-            const { token, endpoint, body, destination } = event
+            const { token, endpoint, body, destination, preview } = event
             update({
-              confirmation: { token, endpoint, body, ...(destination ? { destination } : {}) },
+              confirmation: { token, endpoint, body, ...(destination ? { destination } : {}),
+                ...(typeof preview === 'string' && preview ? { preview } : {}) },
               messages: base,
             })
             return
