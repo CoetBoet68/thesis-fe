@@ -104,3 +104,5 @@ The bridge recognises explicit Jira requests when the classifier suggests an unr
 Use `Comment on ABC-123: Ready to review.` with a key in the selected project. The confirmation shows the literal comment and destination even if the mapper abstains. A proposed write requires approval. Unsupported requests should be clarified before proceeding.
 
 For a single Jira search result, a request to retain the issue key holds the answer until the key is checked. The bridge restores a missing key and replaces an answer containing another key with the verified key, title and status. This decision appears in the message trace. Other questions continue to stream normally.
+
+`List my Jira tasks` and `Show Jira tasks assigned to me` return up to five recent tasks for the active Jira identity within the selected project. The upstream API must acknowledge the assignment filter. A project-wide response from an older API is rejected before any row is displayed. `List Jira tasks` retains its existing project-wide meaning.

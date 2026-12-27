@@ -41,7 +41,7 @@ still tell the there this to up us want we what what's which will with would you
 """.split())
 _TASKS = frozenset("""
 jira tasks task latest recently recent new newest project project's board added created came
-overview rundown need take
+overview rundown need take like
 """.split())
 _PRS = frozenset("github open prs requests repos repositories across space remain".split())
 _AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
@@ -95,14 +95,24 @@ def additional_comment_read(text):
     return {"endpoint": COMMENTS, "issue_id": keys[0].upper()}
 
 
+def assigned_tasks(prompt):
+    """Only explicit personal reads use the active Jira assignee filter."""
+    text = clean(prompt)
+    if re.fullmatch(_VIEW + r"(?:my (?:recent )?jira tasks|(?:recent )?jira tasks assigned to me)", text):
+        return {"endpoint": "/jira/issues:search", "assigned_to_me": True, "issue_types": ["Task"], "maxResults": 5}
+    if (re.search(r"\bjira\b", text) and re.search(r"\btasks\b", text)
+            and re.search(r"\b(?:my (?:\w+ )*tasks|assigned to me)\b", text)
+            and not re.search(r"[:\"“]", text)):
+        raise Unavailable("Use 'List my Jira tasks' to see recent assignments without other filters.")
+    return None
+
+
 def shortcut(prompt):
     """Reuse the actual overview filters only for equivalent requests."""
     text = clean(prompt)
     if re.fullmatch(r"(?:are there any|which|what) (?:open )?(?:github )?(?:prs|pull requests)"
                     r"(?: are open)? on github", text):
         return "github"
-    if re.fullmatch(_VIEW + r"my jira tasks", text):
-        raise Unavailable("This list covers the selected project. Ask for 'List Jira tasks' to see it.")
     if re.fullmatch(_VIEW + r"(?:the )?(?:(?:five|5) )?(?:(?:latest|recent) )?jira tasks"
                     r"(?: (?:in|for) (?:this|the current|our) project)?", text):
         return "jira"
@@ -253,6 +263,19 @@ def grounded(endpoint, body, data, direct):
         if endpoint in (COMMENTS, "/jira/issues:search", "/gcal/events:list"):
             raise Unavailable("The service returned an unexpected list response.")
         return None
+    if endpoint == "/jira/issues:search" and body.get("assigned_to_me"):
+        rows = data.get("issues")
+        if not isinstance(rows, list) or not all(isinstance(item, dict) for item in rows):
+            raise Unavailable("Jira did not return a task list.")
+        if not rows:
+            return "Jira returned no tasks assigned to you in the selected project."
+        lines = ["**Recent Jira tasks assigned to you**", ""]
+        for item in rows:
+            key = _plain(item.get("key") or "No key")
+            title = _plain(item.get("summary") or "Untitled")
+            status = _plain(item.get("status") or "Status unavailable")
+            lines.append(f"- **{key}** · {title} · {status}")
+        return "\n".join(lines)
     if endpoint == "/jira/issues:search" and data.get("issues") == []:
         return "Jira returned no issues for this query."
     if endpoint == "/gcal/events:list" and data.get("events") == []:

@@ -250,7 +250,10 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 raise Unavailable("Connect the requested service first.")
             yield from run_shortcut(chat_id, match)
             return
-        read = None if command else read_commands.comments(prompt, lambda: history.list_messages(chat_id))
+        read = None if command else (
+            read_commands.assigned_tasks(prompt)
+            or read_commands.comments(prompt, lambda: history.list_messages(chat_id))
+        )
         if read:
             endpoint, body = api.prepare_mapping(read)
             yield from execute(Turn(
@@ -415,6 +418,10 @@ def execute(turn: Turn):
             and "upstream" in result.response_json
         )
         response = public_data(result.response_json["upstream"]) if ok else None
+        if (ok and turn.endpoint == "/jira/issues:search" and turn.body.get("assigned_to_me")
+                and (not isinstance(response, dict) or response.get("assigned_to_me") is not True)):
+            # A rolled-back API can silently ignore newer search fields.
+            raise Unavailable("Jira did not confirm the assignee filter. No results were shown.")
         yield phase(
             stage,
             {"endpoint": turn.endpoint, "body": turn.body},

@@ -9,6 +9,9 @@ from services.api_client import Unavailable
 
 class GroundedReads(base.WorkspaceFixture):
     def service(self, method, url, **kwargs):
+        if urlsplit(url).path == "/personal/jira/issues:search" and hasattr(self, "page"):
+            self.api_calls.append(("/jira/issues:search", kwargs["json"]))
+            return base.response({"upstream": self.page})
         if urlsplit(url).path == "/personal/jira/issues:search" and hasattr(self, "issue"):
             return base.response({"upstream": {"issues": [self.issue]}})
         if urlsplit(url).path == "/personal" + reads.COMMENTS:
@@ -60,7 +63,7 @@ class GroundedReads(base.WorkspaceFixture):
 
     def test_do_not_silently_drop_conditions(self):
         for prompt in ("Show comments on that ticket 99", "Show comments mentioning payroll on KAN-8",
-                       "List comments for KAN-3 with links", "List my Jira tasks"):
+                       "List comments for KAN-3 with links", "List my Jira tasks from last month"):
             self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
@@ -221,3 +224,37 @@ class GroundedReads(base.WorkspaceFixture):
             ("Include the title", "/jira/issues:search", {"issues":[row]}),
         ]:
             self.assertIsNone(reads.requested_issue(prompt, endpoint, data))
+
+    def test_my_tasks_sends_personal_request_instead_of_project_overview(self):
+        self.page = {"issues": [], "assigned_to_me": True}
+        for prompt in ("List my Jira tasks", "Can you show Jira tasks assigned to me?"):
+            final = self.stream(prompt=prompt)[-1]
+            self.assertEqual(final["type"], "done")
+            self.assertIn("assigned to you", final["message"]["content"])
+            self.assertEqual(self.api_calls.pop(), ("/jira/issues:search", {
+                "assigned_to_me": True, "issue_types": ["Task"], "maxResults": 5,
+            }))
+        self.assertIsNone(reads.assigned_tasks("List Jira tasks"))
+        self.assertEqual(reads.shortcut("I'd like to see recent Jira tasks for this project"), "jira")
+
+    def test_my_tasks_rejects_unconfirmed_filter_even_in_the_api_trace(self):
+        for flag in (None, False, 1, "true"):
+            self.page = {"issues": [{"key":"KAN-111", "summary":"Do not show"}]}
+            if flag is not None:
+                self.page["assigned_to_me"] = flag
+            events = self.stream(prompt="List my Jira tasks")
+            self.assertEqual(events[-1]["type"], "error")
+            self.assertNotIn("Do not show", str(events))
+            self.assertNotIn("KAN-111", str(events))
+
+    def test_assigned_task_page_preserves_keys_states_and_literal_titles(self):
+        self.page = {"assigned_to_me": True, "issues": [
+            {"key": "KAN-7", "status": "Blocked", "summary": "Check [parser](https://bad.example)"},
+            {"key": "KAN-9", "status": "Done", "summary": "Inspect charts"},
+        ]}
+        events = self.stream(prompt="Show Jira tasks assigned to me.")
+        text = events[-1]["message"]["content"]
+        for field in ("assigned to you", "KAN-7", "Blocked", "KAN-9", "Done", "Inspect charts"):
+            self.assertIn(field, text)
+        self.assertNotIn("](https://", text)
+        self.assertFalse(any(e.get("phase") == "llm" for e in events))
