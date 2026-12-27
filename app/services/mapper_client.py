@@ -4,24 +4,17 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-import requests
-from config import settings
+from config import MAPPER_ORIGIN, settings
 from models import MapperResult
-from services.http import require_success
+from services.http import internal_request, model_headers, require_success
 
 
 class MapperClient:
     def __init__(self) -> None:
-        self.base_url = settings.mapper_base_url.rstrip("/")
+        self.base_url = settings.mapper_base_url
         self.timeout = settings.request_timeout_seconds
         self.api_token = settings.mapper_api_token
         self.auth_header = settings.mapper_auth_header
-
-    def _headers(self) -> Dict[str, str]:
-        headers: Dict[str, str] = {"Content-Type": "application/json"}
-        if self.api_token:
-            headers[self.auth_header] = self.api_token
-        return headers
 
     def infer_mapping(
         self,
@@ -30,7 +23,6 @@ class MapperClient:
         ref_date: Optional[datetime] = None,
         max_new_tokens: int = 256,
     ) -> MapperResult:
-        url = f"{self.base_url}/infer"
         ref_date = ref_date or datetime.now(timezone.utc)
         ref_date_iso = ref_date.isoformat().replace("+00:00", "Z")
 
@@ -42,8 +34,9 @@ class MapperClient:
         }
 
         start = time.perf_counter()
-        resp = requests.post(
-            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
+        resp = internal_request(
+            MAPPER_ORIGIN, self.base_url, "POST", "/infer", json=payload,
+            headers=model_headers(self.auth_header, self.api_token), timeout=self.timeout,
         )
         latency = time.perf_counter() - start
 
@@ -69,8 +62,6 @@ class MapperClient:
         source: str = "chat",
         created_at: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        url = f"{self.base_url}/training-examples"
-
         if isinstance(ref_date, datetime):
             ref_date_payload: Any = ref_date.isoformat().replace("+00:00", "Z")
         else:
@@ -86,8 +77,9 @@ class MapperClient:
         if created_at is not None:
             payload["created_at"] = created_at.isoformat().replace("+00:00", "Z")
 
-        resp = requests.post(
-            url, json=payload, headers=self._headers(), allow_redirects=False, timeout=self.timeout
+        resp = internal_request(
+            MAPPER_ORIGIN, self.base_url, "POST", "/training-examples", json=payload,
+            headers=model_headers(self.auth_header, self.api_token), timeout=self.timeout,
         )
         require_success(resp)
         return resp.json()

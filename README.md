@@ -23,21 +23,26 @@ Open [the built app](http://127.0.0.1:8501/). For hot reload, keep Uvicorn runni
 
 ### Backend settings
 
-The default service names resolve inside the cluster. Use isolated model and history services for local development. The provider API only accepts the service origin documented below. Use server-side environment variables or a private backend `.env` file. Never put tokens in the Vite bundle, browser storage or Docker build arguments.
+The five internal clients use mutual TLS and verify the exact service names below. For local work, use the test fixtures or isolated services with matching names and a test CA. Store service credentials in the backend environment. Keep them out of the Vite bundle, browser storage and Docker build arguments.
 
 | Purpose | Variables |
 | --- | --- |
-| Service roots | `BERT_BASE_URL`, `MAPPER_BASE_URL`, `API_BASE_URL`, `HISTORY_BASE_URL`, `LLM_BASE_URL` |
+| History | `HISTORY_BASE_URL` defaults to `https://thesis-history.assistant.svc.cluster.local` |
+| Classification | `BERT_BASE_URL` defaults to `https://thesis-bert.assistant.svc.cluster.local` |
+| Mapping | `MAPPER_BASE_URL` defaults to `https://thesis-mapper.assistant.svc.cluster.local` |
+| Summarisation | `LLM_BASE_URL` defaults to `https://thesis-llm.assistant.svc.cluster.local` |
+| Provider API | `API_BASE_URL` defaults to `https://thesis-api.assistant.svc.cluster.local` |
 | Model authentication | `BERT_API_TOKEN`, `MAPPER_API_TOKEN`, `LLM_API_TOKEN` |
 | Service authentication | `API_BASIC_USER`, `API_BASIC_PASSWORD`, `HISTORY_BASIC_USER`, `HISTORY_BASIC_PASSWORD` |
-| Provider API | `https://thesis-api.assistant.svc.cluster.local` with a dedicated client certificate |
 | Additional trusted hostnames | `FRONTEND_ALLOWED_HOSTS` as a comma-separated list without ports |
 
-See [app/config.py](app/config.py) for optional headers and timeouts. Use service roots without route suffixes such as `/infer`. Start with mock data for write operations. Check that canceling a proposed provider write leaves the target unchanged and that approval executes it once.
+Leave each root unset or set it to the exact default, without a trailing slash. Mount the private CA, workspace client certificate and client key read-only as `ca.crt`, `tls.crt` and `tls.key` in `/run/assistant-api-tls`. Each service must present a certificate for its own DNS name and require the workspace client certificate. The bridge rejects plain HTTP, other origins, redirects, absent TLS files and missing service authentication. Models use `X-API-Key`. History and the provider API use Basic authentication. A successful health probe does not establish that the services are reachable.
+
+See [app/config.py](app/config.py) for timeouts. Start with mock data for write operations. Check that canceling a proposed provider write leaves the target unchanged and that approval executes it once.
 
 ## Test and package
 
-Run these commands from the repository root with the Python environment active. The backend tests use HTTPX as a test-only dependency.
+Run these commands from the repository root with the Python environment active. The backend tests use HTTPX as a test-only dependency. The TLS tests create short-lived certificates and use loopback sockets. To exercise the account tests, install PostgreSQL server tools locally and run the suite as a non-root user.
 
 ```sh
 python -m pip install httpx
@@ -56,15 +61,16 @@ The [Dockerfile](Dockerfile) builds static assets with Node and starts one non-r
 
 ## Accounts and deployment order
 
-1. Deploy the history service with per-account ownership first. Check that the internal service echoes the authenticated owner header. Verify foreign chat IDs return 404. Retain the ownership schema during recovery.
+1. Prepare all five HTTPS backends before switching the bridge. Verify that history echoes the authenticated owner header and that foreign chat IDs return 404. Retain the ownership schema during recovery.
 2. Provide `AUTH_DATABASE_URL` for a dedicated private PostgreSQL database, `AUTH_OWNER_EMAIL`, `AUTH_OWNER_NAME` and an Argon2id `AUTH_OWNER_PASSWORD_HASH` to bootstrap the owner. The password hash is only used on first creation. These go in server-side configuration. The service fails closed if it cannot load the account database.
-3. Deploy the bridge with a secure HTTPS origin. Only the health, static and sign-in surfaces are public. The session cookie is Secure, HttpOnly and host-only. Sessions expire after 12 hours. Signing out revokes the current session. A password change revokes prior sessions. Never roll back to the unauthenticated workspace after enabling accounts.
-4. To enable Google Identity Services, register a web client with the exact authorised origin, then set the public `GOOGLE_CLIENT_ID` in the server configuration and restart the bridge. No Google client secret is needed for this identity flow. The backend verifies the ID token and binds the subject to a pre-provisioned Gmail or Workspace identity. Google sign-in grants no Calendar access.
-5. The owner retains the original history and training controls. Other accounts can manage private chats and summarise their own meeting notes. Each user needs a linked provider and selected resource, including the owner. Verify both roles after updating.
+3. Configure PostgreSQL verification with `PGSSLMODE=verify-full` and `PGSSLROOTCERT` pointing at the server CA. Use the DNS name on the database certificate in `AUTH_DATABASE_URL` and omit conflicting TLS parameters from the URL. Psycopg inherits these libpq settings for both bootstrap and subsequent sessions.
+4. Deploy the bridge with a secure HTTPS origin. Only the health, static and sign-in surfaces are public. The session cookie is Secure, HttpOnly and host-only. Sessions expire after 12 hours. Signing out revokes the current session. A password change revokes prior sessions. Never roll back to the unauthenticated workspace after enabling accounts.
+5. To enable Google Identity Services, register a web client with the exact authorised origin, then set the public `GOOGLE_CLIENT_ID` in the server configuration and restart the bridge. No Google client secret is needed for this identity flow. The backend verifies the ID token and binds the subject to a pre-provisioned Gmail or Workspace identity. Google sign-in grants no Calendar access.
+6. The owner retains the original history and training controls. Other accounts can manage private chats and summarise their own meeting notes. Each user needs a linked provider and selected resource, including the owner. Verify both roles after updating.
 
 ## Personal connections
 
-Deploy the API service with authenticated `/personal/` routes before this image. Mount the private CA certificate, client certificate and client key read-only as `ca.crt`, `tls.crt` and `tls.key` in `/run/assistant-api-tls`. Configure matching API service authentication. Plain HTTP, redirects, absent TLS files and alternate hosts are rejected. The workspace and provider API do not use shared provider credentials. Keep every secret in the server environment and back up the account database and encryption key separately. Do not put secret values in Vite variables, log lines or examples.
+The API service needs authenticated `/personal/` routes. The workspace and provider API do not use shared provider credentials. Keep every secret in the server environment and back up the account database and encryption key separately. Do not put secret values in Vite variables, log lines or examples.
 
 * Set `OAUTH_PUBLIC_ORIGIN` to the canonical HTTPS origin and `CONNECTIONS_KEY` to a persistent random 32-byte key encoded as padded URL-safe Base64. Loss or replacement of this key prevents decryption. Keep callback query parameters out of proxy logs.
 * Register a GitHub App with expiring user tokens, pull request read/write and metadata read. Use `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` and `GITHUB_APP_SLUG`. Choose the GitHub account or organization to use. The All repositories installation covers the whole space, including future repositories. A limited installation restricts the available set. The callback path is `/oauth/callback/github`.

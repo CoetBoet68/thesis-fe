@@ -22,7 +22,10 @@ with (
         clear=True,
         API_BASIC_USER="synthetic",
         API_BASIC_PASSWORD="fake-secret",
+        BERT_API_TOKEN="fake-secret",
         MAPPER_API_TOKEN="fake-secret",
+        LLM_API_TOKEN="fake-secret",
+        HISTORY_BASIC_USER="synthetic",
         HISTORY_BASIC_PASSWORD="fake-secret",
     ),
     patch("dotenv.load_dotenv"),
@@ -72,7 +75,7 @@ class WorkspaceFixture(unittest.TestCase):
             "calendar": {"id": "cal", "label": "Calendar", "calendar_id": "personal@example.test",
                          "timezone": "UTC", "writable": True},
         }
-        self.enterContext(patch("services.api_client._tls_files_present", return_value=True))
+        self.enterContext(patch("services.http._tls_files_present", return_value=True))
         self.enterContext(patch("auth.init_auth"))
         self.enterContext(patch("connections.init_connections"))
         self.enterContext(patch("connections.snapshot", side_effect=self.snapshot))
@@ -96,16 +99,23 @@ class WorkspaceFixture(unittest.TestCase):
     def service(self, method, url, **kwargs):
         self.assertIs(kwargs.get("allow_redirects"), False)
         path = urlsplit(url).path
+        self.assertEqual(urlsplit(url).scheme, "https")
+        self.assertEqual(kwargs["verify"], "/run/assistant-api-tls/ca.crt")
+        self.assertEqual(kwargs["cert"], ("/run/assistant-api-tls/tls.crt", "/run/assistant-api-tls/tls.key"))
         if path.startswith("/personal/"):
-            self.assertEqual(urlsplit(url).scheme, "https")
             self.assertEqual(urlsplit(url).netloc, "thesis-api.assistant.svc.cluster.local")
-            self.assertEqual(kwargs["verify"], "/run/assistant-api-tls/ca.crt")
-            self.assertEqual(kwargs["cert"], ("/run/assistant-api-tls/tls.crt", "/run/assistant-api-tls/tls.key"))
             self.assertIsNotNone(kwargs["auth"])
             path = path.removeprefix("/personal")
         else:
             self.assertNotIn(path, READ_ENDPOINTS | WRITE_ENDPOINTS)
-            self.assertNotIn("cert", kwargs)
+            if path.startswith("/chats"):
+                name = "history"
+                self.assertIsNotNone(kwargs["auth"])
+            else:
+                body = kwargs["json"]
+                name = "llm" if path == "/infer/stream" else "mapper" if "intent" in body else "bert"
+                self.assertTrue(kwargs["headers"].get("X-API-Key") == "fake-secret")
+            self.assertEqual(urlsplit(url).netloc, f"thesis-{name}.assistant.svc.cluster.local")
         payload = kwargs.get("json")
         if path == self.unavailable:
             raise requests.Timeout("private downstream details fake-secret")
@@ -535,9 +545,10 @@ class WorkspaceTests(WorkspaceFixture):
         self.assertFalse(self.api_calls)
 
     def test_missing_mount_does_not_break_health_or_send_provider_requests(self):
-        with patch("services.api_client._tls_files_present", return_value=False):
+        with patch("services.http._tls_files_present", return_value=False):
             self.assertEqual(self.client.get("/_stcore/health").text, "ok")
-            self.assertEqual(self.stream(prompt="Check Jira")[-1]["type"], "error")
+            self.assertEqual(self.client.get("/api/chats").status_code, 502)
+            self.assertEqual(self.client.post("/api/chats/1/ask", json={"prompt": "Hi"}).status_code, 502)
             self.assertEqual(self.client.get("/api/overview").json(),
                              {"github": None, "jira": None, "calendar": None})
         self.assertFalse(self.api_calls)

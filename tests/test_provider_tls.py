@@ -21,11 +21,14 @@ from requests.auth import HTTPBasicAuth
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 with patch.dict(os.environ, clear=True), patch("dotenv.load_dotenv"):
-    from services import api_client as bridge
+    from services import BertClient, HistoryClient, LlmClient, MapperClient, api_client as bridge, http
+    from services.history_client import history_owner
 
 HOST = "thesis-api.assistant.svc.cluster.local"
 ORIGIN = "https://" + HOST
 QUERY = {"endpoint": "/github/pulls:list"}
+SERVICES = ("history", "bert", "mapper", "llm")
+SUMMARY = "x" * 1023 + "🦊 café"
 
 
 def issue(folder, name, issuer=None, purpose=None):
@@ -64,21 +67,39 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def do_POST(self):
+    def do_GET(self):
         # Record booleans only. Never retain header values in the test log.
-        self.rfile.read(int(self.headers["Content-Length"]))
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        basic = self.headers.get("Authorization", "").startswith("Basic ")
+        expected = self.server.expected
+        if self.path == "/chats":
+            valid = basic and self.headers.get("X-Workspace-Owner") == "test-workspace"
+            body = b"[]"
+        elif self.path.startswith("/personal/"):
+            valid = basic and self.headers.get("X-Provider-Token") == expected
+            body = b'{"upstream":[]}'
+        elif self.path == "/infer/stream":
+            valid = self.headers.get("X-API-Key") == expected
+            body = SUMMARY.encode()
+        else:
+            valid = self.headers.get("X-API-Key") == expected
+            body = b'{"prediction":"test","intent":"test","ref_date":"today","prompt":"test","raw_output":""}'
         self.server.observed.append((
             self.path,
             bool(self.connection.getpeercert()),
-            self.headers.get("Authorization", "").startswith("Basic "),
-            self.headers.get("X-Provider-Token") == self.server.expected,
+            basic,
+            valid,
         ))
         self.send_response(self.server.code)
         if self.server.code == 307:
             self.send_header("Location", ORIGIN + "/unexpected")
-        self.send_header("Content-Type", "application/json")
+        if self.path == "/chats":
+            self.send_header("X-Workspace-Owner", "test-workspace")
+        self.send_header("Content-Type", "text/plain" if self.path == "/infer/stream" else "application/json")
         self.end_headers()
-        self.wfile.write(b'{"upstream":[]}')
+        self.wfile.write(body)
+
+    do_POST = do_GET
 
 
 class ProviderTLS(unittest.TestCase):
@@ -93,13 +114,16 @@ class ProviderTLS(unittest.TestCase):
         cls.untrusted = issue(folder, "other-client", other, ExtendedKeyUsageOID.CLIENT_AUTH)
         cls.server_cert = issue(folder, HOST, ca, ExtendedKeyUsageOID.SERVER_AUTH)
         cls.wrong_cert = issue(folder, "not-the-service.test", ca, ExtendedKeyUsageOID.SERVER_AUTH)
+        cls.certs = {name: issue(folder, f"thesis-{name}.assistant.svc.cluster.local",
+                                 ca, ExtendedKeyUsageOID.SERVER_AUTH) for name in SERVICES}
 
     def setUp(self):
         self.api = bridge.ApiClient()
         self.api.auth = HTTPBasicAuth("test-service", secrets.token_urlsafe(24))
         self.api.timeout = 3
-        self.enterContext(patch.multiple(bridge, TLS_CA=self.ca, TLS_CLIENT=self.client))
+        self.enterContext(patch.multiple(http, TLS_CA=self.ca, TLS_CLIENT=self.client))
         self.token = secrets.token_urlsafe(32)
+        self.expected_host = HOST
         self.resolve = self.enterContext(patch.object(bridge, "_resolve", return_value={
             "credentials": {"access_token": self.token},
             "target": {"id": "installation:7:example", "owner": "example", "installation_id": "7"},
@@ -109,7 +133,7 @@ class ProviderTLS(unittest.TestCase):
         self.connect = self.enterContext(patch("urllib3.util.connection.create_connection", side_effect=self.local))
 
     def local(self, address, *args, **kwargs):
-        self.assertEqual(address, (HOST, 443))
+        self.assertEqual(address, (self.expected_host, 443))
         return socket.create_connection(self.server.server_address, timeout=3)
 
     def serve(self, cert=None, code=200):
@@ -127,6 +151,64 @@ class ProviderTLS(unittest.TestCase):
         self.addCleanup(worker.join)
         self.addCleanup(self.server.shutdown)
 
+    def services(self):
+        self.addCleanup(history_owner.reset, history_owner.set("test-workspace"))
+        history = HistoryClient(user="test-service", password=self.token)
+        bert, mapper = BertClient(), MapperClient()
+        bert.api_token = mapper.api_token = self.token
+        llm = LlmClient(api_token=self.token)
+        for name, client, call in (
+            ("history", history, history.list_chats),
+            ("bert", bert, lambda: bert.infer_intent("test").prediction),
+            ("mapper", mapper, lambda: mapper.infer_mapping("test", "test").intent),
+            ("llm", llm, lambda: "".join(llm.stream_summarization({"input": "test"}))),
+        ):
+            self.expected_host = f"thesis-{name}.assistant.svc.cluster.local"
+            self.assertEqual(client.base_url, "https://" + self.expected_host)
+            yield name, client, call
+
+    def test_history_models_and_stream_verify_peers_and_keep_authentication(self):
+        for name, client, call in self.services():
+            with self.subTest(service=name), patch.dict(
+                os.environ, HTTPS_PROXY="http://proxy.invalid", REQUESTS_CA_BUNDLE=self.other_ca,
+            ):
+                self.serve(cert=self.certs[name])
+                self.assertEqual(call(), {"history": [], "llm": SUMMARY}.get(name, "test"))
+                path = {"history": "/chats", "llm": "/infer/stream"}.get(name, "/infer")
+                self.assertEqual(self.server.observed, [(path, True, name == "history", True)])
+
+    def test_no_service_accepts_another_services_certificate(self):
+        self.serve()  # A valid CA signature for the provider API only.
+        for name, _, call in self.services():
+            with self.subTest(service=name), self.assertRaises(requests.exceptions.SSLError):
+                call()
+        self.assertFalse(self.server.observed)
+
+    def test_history_and_models_reject_redirects(self):
+        for name, _, call in self.services():
+            with self.subTest(service=name):
+                self.serve(cert=self.certs[name], code=307)
+                with self.assertRaises(requests.HTTPError):
+                    call()
+                self.assertEqual(len(self.server.observed), 1)
+
+    def test_history_and_models_reject_bad_config_before_connecting(self):
+        for name, client, call in self.services():
+            with self.subTest(service=name):
+                for url in ("http://" + self.expected_host, ORIGIN, client.base_url + "@example.test",
+                            client.base_url + "/other", client.base_url + ":80", ""):
+                    with patch.object(client, "base_url", url), self.assertRaises(requests.RequestException):
+                        call()
+                with patch.object(http, "TLS_CA", self.ca + ".missing"), self.assertRaises(requests.RequestException):
+                    call()
+                field = "auth" if name == "history" else "api_token"
+                with patch.object(client, field, None), self.assertRaises(requests.RequestException):
+                    call()
+                if name != "history":
+                    with patch.object(client, "auth_header", "Host"), self.assertRaises(requests.RequestException):
+                        call()
+        self.connect.assert_not_called()
+
     def test_verified_peer_and_client_identity(self):
         self.assertEqual(self.api.base_url, ORIGIN)
         self.serve()
@@ -141,7 +223,7 @@ class ProviderTLS(unittest.TestCase):
             with self.subTest(url=url), patch.object(self.api, "base_url", url), self.assertRaises(bridge.Unavailable):
                 self.api.call_from_mapping(QUERY)
         for missing in ({"TLS_CA": self.ca + ".missing"}, {"TLS_CLIENT": (self.client[0], self.ca + ".missing")}):
-            with patch.multiple(bridge, **missing), self.assertRaises(bridge.Unavailable):
+            with patch.multiple(http, **missing), self.assertRaises(bridge.Unavailable):
                 self.api.call_from_mapping(QUERY)
         self.api.auth = None
         with self.assertRaises(bridge.Unavailable):
@@ -158,7 +240,7 @@ class ProviderTLS(unittest.TestCase):
     def test_untrusted_peers_never_receive_an_http_request(self):
         self.serve()
         for change in ({"TLS_CA": self.other_ca}, {"TLS_CLIENT": self.untrusted}):
-            with patch.multiple(bridge, **change), self.assertRaises((bridge.Unavailable, requests.RequestException)):
+            with patch.multiple(http, **change), self.assertRaises((bridge.Unavailable, requests.RequestException)):
                 self.api.call_from_mapping(QUERY)
         self.assertEqual(self.server.observed, [])
 
