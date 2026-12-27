@@ -39,12 +39,15 @@ fetch find for from get give go got have has here i i'd in is it its let's list 
 meeting most my of on our out over please pull quick read review right now see share show
 still tell the there this to up us want we what what's which will with would you
 """.split())
-_TASKS = frozenset("jira tasks task latest recently recent new newest project project's board added created came".split())
+_TASKS = frozenset("""
+jira tasks task latest recently recent new newest project project's board added created came
+overview rundown need take
+""".split())
 _PRS = frozenset("github open prs requests repos repositories across space remain".split())
 _AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
 _COMMENT_WORDS = frozenset("""
 issue ticket task jira people team say said who written comments comment replies
-commented discussion thread someone anyone left posted been about those what were
+commented discussion thread someone anyone left posted been about those what were under like
 """.split())
 
 
@@ -66,7 +69,10 @@ def overview_read(text):
 
 
 def additional_comment_read(text):
-    if not re.search(r"\b(?:comments?|replies|commented|discussion|thread)\b", text):
+    if re.match(r"^(?:file|create|make|log|raise|open) (?:a |an )?(?:new )?(?:jira )?(?:task|issue|ticket|bug|story|feature)\b", text):
+        return None
+    passive = re.search(r"\b(?:been|was|were) posted (?:on|under|to)\b", text)
+    if not passive and not re.search(r"\b(?:comments?|replies|commented|discussion|thread)\b", text):
         return None
     if re.match(r"^(?:(?:add|post|leave) (?:a )?)?comment (?:on|to) ", text):
         return None
@@ -75,7 +81,11 @@ def additional_comment_read(text):
     keys = _KEY.findall(text)
     if not keys and not re.search(r"\b(?:jira|ticket|issue|task|that one|that comment)\b", text):
         return None
-    if not re.match(r"^(?:what|which|who|has|have|did|does|are|is|was|were|can|read|see|get|show|list|fetch|give|find|any)\b", text):
+    if len(keys) != 1 and re.search(r"\b(?:read|list|show|see|fetch|need|find|get)\b", text):
+        raise Unavailable(_HELP)
+    fronted = re.match(r"^(?:on|for) [a-z][a-z0-9_]*-[1-9][0-9]*,? ", text)
+    question = text[fronted.end():] if fronted else text
+    if not re.match(r"^(?:what|which|who|has|have|did|does|are|is|was|were|can|could|would|read|see|get|show|list|fetch|give|find|any|i'd like to (?:read|see))\b", question):
         return None
     stripped = _KEY.sub(" ", text)
     if (len(keys) != 1 or set(stripped.split()).intersection({"before", "from", "with"})
@@ -200,6 +210,35 @@ def validate(prompt, mapping):
         keys = _KEY.findall(prompt)
         if len(keys) != 1 or keys[0].upper() != mapping.get("issue_id"):
             raise Unavailable(_HELP)
+
+
+def requested_issue(prompt, endpoint, data):
+    """Only a single returned issue can supply an unambiguous key for a prose answer."""
+    if endpoint != "/jira/issues:search" or not isinstance(data, dict):
+        return None
+    issues = data.get("issues")
+    if not isinstance(issues, list) or len(issues) != 1 or not isinstance(issues[0], dict):
+        return None
+    row = issues[0]
+    key = row.get("key")
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        return None
+    if re.search(r"\b(?:without|hide|omit|exclude|no|do not|don't)\b", clean(prompt)):
+        return None
+    if not re.search(r"\b(?:issue|ticket|jira) keys?\b|\b(?:include|preserve|keep|with) (?:the |its )?keys?\b", clean(prompt)):
+        return None
+    return row
+
+
+def checked_issue_answer(row, content):
+    """Validate before sending a single-record answer that explicitly asks for a key."""
+    key = row["key"]
+    keys = set(_KEY.findall(content))
+    if keys - {key}:
+        title = _plain(row.get("summary") or "Untitled")
+        status = _plain(row.get("status") or "Status unavailable")
+        return f"**{key}** · {title} · {status}"
+    return content if keys else f"**{key}** · {content}"
 
 
 def grounded(endpoint, body, data, direct):
