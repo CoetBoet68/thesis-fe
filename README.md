@@ -96,3 +96,9 @@ The overview shows up to five recent Jira tasks, five recently updated open pull
 A request such as `List recent Jira tasks` or `Show meetings for the next seven days` uses the selected overview feed and displays up to five results. GitHub list commands display the returned page. A successful empty list produces a direct reply. The bridge leaves free-form summaries to the model.
 
 Use `Show comments on ABC-123` with an issue from the selected project. The response displays comment previews from Jira. A follow-up such as `List comments on that ticket` is limited to the preceding successful comment read in this chat under the same user, connection revision and Jira destination. Missing or ambiguous references require a new explicit key. The bridge checks an inferred comment read against the key in the user's prompt. Writing a comment still requires the separate confirmation step.
+
+### Jira dispatch
+
+The bridge recognises explicit Jira requests when the classifier suggests an unrelated provider. The trace keeps the original prediction and records any explicit intent used by the mapper. A read cannot become a write. Requests for the newest or oldest comments retain their sort direction. Follow-ups still require the same conversation and connection revision.
+
+Use `Comment on ABC-123: Ready to review.` with a key in the selected project. The confirmation shows the literal comment and destination even if the mapper abstains. A proposed write requires approval. Unsupported requests should be clarified before proceeding.

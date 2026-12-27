@@ -119,10 +119,29 @@ def scope_tag():
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
+_SORT = re.compile(
+    r"[, ]+(?:(?:sorted |ordered )?(?:by )?(?:created |creation date )?)"
+    r"(?P<direction>newest first|latest first|oldest first|earliest first|"
+    r"(?:in )?(?:reverse )?chronological order|asc(?:ending)?|desc(?:ending)?|"
+    r"(?:in )?(?:increasing|decreasing|ascending|descending) order(?: of creation time)?)$"
+)
+
+
 def comments(prompt, previous):
     text = clean(prompt)
     if re.search(r"\b(?:github|pr|pull request)\b", text) or "/" in text or "#" in text:
         return None
+    order = _SORT.search(text)
+    if order:
+        text = text[:order.start()]
+    result = _comments(text, prompt, previous)
+    if result and order:
+        descending = re.search(r"newest|latest|reverse|desc|decreasing", order["direction"])
+        result["orderBy"] = "created DESC" if descending else "created ASC"
+    return result
+
+
+def _comments(text, prompt, previous):
     match = _LIST.fullmatch(text)
     if not match:
         extra = additional_comment_read(text)
@@ -143,6 +162,22 @@ def comments(prompt, previous):
                 or not _KEY.fullmatch(key) or (meta.get("api") or {}).get("endpoint") != COMMENTS):
             raise Unavailable(_HELP)
     return {"endpoint": COMMENTS, "issue_id": key}
+
+
+def jira_intent(prompt):
+    """Route explicit single-provider commands. Leave any literal title or body alone."""
+    header = re.split(r'[:“"]', clean(prompt), maxsplit=1)[0]
+    if (not re.search(r"\bjira\b", header)
+            or re.search(r"\b(?:github|prs?|pull requests?|calendar|meetings?|events?)\b", header)):
+        return None
+    if re.match(r"^(?:add|post|create|file|make|open|raise|log|leave|write|submit|report)\b", header):
+        if re.search(r"\b(?:issue|ticket|task|feature|story|bug|comment|reply)\b", header):
+            return "jira_action"
+    if re.search(r"\b(?:issues?|tickets?|tasks?|bugs?|features?|stories|comments?|replies)\b", header):
+        if re.match(r"^(?:what|which|who|are|has|how|find|search|list|give|show|display|"
+                    r"read|look|bring|check|pull|get|fetch|retrieve|jira)\b", header):
+            return "jira_context"
+    return None
 
 
 def validate(prompt, mapping):
