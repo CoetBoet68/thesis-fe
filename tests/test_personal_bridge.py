@@ -169,6 +169,12 @@ class PersonalBridgeTests(base.WorkspaceFixture):
             ("What pull requests still need review in my GitHub repositories?", "required", "before merge", None),
             ("Which PRs are awaiting my review?", "requested", "directly from you", None),
             ("Which PRs do I need to review in team/private?", "requested", "directly from you", "private"),
+            ("What PRs in team/private still need my review?", "requested", "directly from you", "private"),
+            ("Which PRs did GitHub ask me to review directly?", "requested", "directly from you", None),
+            ("Do I have any PRs to review?", "requested", "directly from you", None),
+            ("Any PRs in the private repo awaiting my review?", "requested", "directly from you", "private"),
+            ("Are any PRs still waiting for review?", "required", "before merge", None),
+            ("Which PRs haven't been reviewed yet?", "unreviewed", "without any reviews", None),
             ("Any unreviewed PRs in private?", "unreviewed", "without any reviews", "private"),
             ("List my open pull requests.", "authored", "authored by you", None),
             ("Are there any open PRs for me on GitHub?", "assigned", "assigned to you", None),
@@ -207,6 +213,9 @@ class PersonalBridgeTests(base.WorkspaceFixture):
             "List open PRs in team/private and team/other",
             "Which PRs need review in repository ../private?",
             "Find the open PRs with a label", "Show assigned PRs for someone",
+            "Which of my pull requests need my review?", "What is open across my GitHub repos?",
+            "List PRs needing review in the other repo", "What PRs in another/private need my review?",
+            "Show only open PRs from our old GitHub account",
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")

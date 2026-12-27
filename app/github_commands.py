@@ -32,7 +32,8 @@ _LIST = re.compile(
     rf"(?:{_SCOPE},? )?"
     r"(?:(?:can|could|would) (?:you|we|i) )?(?:please )?"
     r"(?:(?:show|list|get|find|fetch|display|check|see|give|bring up|pull up)(?: me| us)? "
-    r"|(?:which|what|are there|are|do (?:we|i) have) |i'd like (?:to see )?)?"
+    r"|(?:(?:which|what)(?: of)?|are there|are|do (?:we|i) have) |i'd like (?:to see )?)?"
+    r"(?:only )?"
     r"(?:(?:a list|an overview|a summary) of )?(?:the |any |our )?"
     r"(?:all (?=(?:my |github )?(?:open|closed|unreviewed) ))?"
     r"(?P<mine>my )?(?:github )?(?:(?P<state>open|closed|all|unreviewed) )?"
@@ -41,16 +42,24 @@ _LIST = re.compile(
 )
 _ACCOUNT = re.compile(rf"(?:,? {_SCOPE})$", _FLAGS)
 _SINGLE_REPO = re.compile(rf" (?P<prep>in|from|for|on) (?P<label>repo |repository )?{_REPO}$", _FLAGS)
+_NAMED_REPO = re.compile(rf" in (?:the )?{_REPO} (?:repository|repo)(?= |$)", _FLAGS)
+_FRONT_REPO = re.compile(
+    rf"^ in (?:(?:repo|repository) )?{_REPO}"
+    r"(?= (?:that|still|are|need|require|awaiting|waiting|pending|for|assigned|authored|without)\b)",
+    _FLAGS,
+)
 _OPEN = re.compile(r"(?:(?:that )?are |do (?:we|i) have )?(?:still |currently )?open\b ?")
 _FILTERS = (
-    ("required", r"(?:(?:still )?(?:need|require) (?:a )?review(?: before merge)?|"
+    ("required", r"(?:still )?(?:(?:need|require) (?:a )?review(?: before merge)?|"
                  r"for review|requiring review|needing review|awaiting review|pending review|waiting for review)"),
-    ("requested", r"(?:(?:still )?(?:need|require) my review|(?:awaiting|pending|for) my review|"
+    ("requested", r"(?:still )?(?:(?:need|require) my review|(?:awaiting|pending|for) my review|"
                   r"waiting for my review|for me to review|(?:am i|was i) asked to review|"
-                  r"have i been asked to review|should i review|do i need to review)"),
+                  r"have i been asked to review|should i review|do i need to review|"
+                  r"did github ask me to review(?: directly)?)"),
     ("assigned", r"(?:assigned to me|for me)"),
     ("authored", r"(?:(?:authored|opened|created) by me|i (?:opened|created|authored))"),
-    ("unreviewed", r"(?:unreviewed|without (?:a |any )?reviews?|with no reviews?)"),
+    ("unreviewed", r"(?:unreviewed|without (?:a |any )?reviews?|with no reviews?|"
+                   r"(?:haven't|have not) been reviewed(?: yet)?)"),
 )
 _LIST_HELP = (
     "Use one GitHub filter, such as 'List PRs requiring review', "
@@ -66,6 +75,10 @@ def _listing(prompt: str) -> dict | None:
     text = " ".join(prompt.replace("’", "'").split()).rstrip("?.!")
     match = _LIST.fullmatch(text)
     if not match:
+        if re.match(r"^(?:what(?:'s| is)|(?:is there )?anything) (?:still )?open\b", text, _FLAGS) and re.search(
+            r"\bgithub\b", text, _FLAGS
+        ):
+            raise Unavailable("Please specify pull requests or another GitHub resource.")
         return None
     tail = match["tail"] or ""
     if not match["mine"] and re.fullmatch(r" (?:need|deserve) (?:my |our )?attention", tail, _FLAGS):
@@ -76,6 +89,16 @@ def _listing(prompt: str) -> dict | None:
         tail = tail[:account.start()]
         if tail.lower().endswith(" on github"):
             tail = tail[:-len(" on github")]
+    elif repository := _NAMED_REPO.search(tail) or _FRONT_REPO.match(tail):
+        # A pronoun is not a repository. Even for a named scope, require
+        # the remaining predicate to match a supported filter in full.
+        if not repository["owner"] and repository["repo"].lower() in {
+            "other", "another", "same", "previous", "this", "that", "current",
+            "the", "a", "our", "my", "your", "all", "every", "any",
+        }:
+            raise Unavailable(_LIST_HELP)
+        fields = {k: repository[k] for k in ("owner", "repo") if repository[k]}
+        tail = tail[:repository.start()] + tail[repository.end():]
     elif repository := _SINGLE_REPO.search(tail):
         # "for me", "from Jo" and "on Monday" are not repository names.
         # Only "in" accepts an unqualified repository without a marker.
@@ -95,6 +118,8 @@ def _listing(prompt: str) -> dict | None:
         tail = _OPEN.sub("", tail)
     if tail:
         tail = re.sub(r"^(?:(?:that )?are |that )", "", tail)
+        if tail == "to review" and re.match(r"do i have ", text, _FLAGS):
+            tail = "for me to review"
         choice = next((name for name, pattern in _FILTERS if re.fullmatch(pattern, tail)), None)
         if not choice:
             raise Unavailable(_LIST_HELP)
