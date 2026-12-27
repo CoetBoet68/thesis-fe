@@ -146,7 +146,9 @@ def comments(prompt, previous):
 
 
 def validate(prompt, mapping):
-    if mapping.get("endpoint") in WRITE_ENDPOINTS:
+    # requested_mapping has already validated the explicit Jira comment command,
+    # including the literal user-supplied body. Its prose is not an instruction.
+    if mapping.get("endpoint") in WRITE_ENDPOINTS and mapping["endpoint"] != "/jira/issues/comments:add":
         text = clean(prompt)
         question = re.match(r"^(?:what|which|who|where|when|are|do|list|show|fetch|find|read|display)\b", text)
         read = re.search(r"\b(?:see|list|look|check|review|overview|show|fetch|find|read|display)\b", text)

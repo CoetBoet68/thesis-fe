@@ -92,6 +92,13 @@ class GroundedReads(base.WorkspaceFixture):
             with self.assertRaises(Unavailable):
                 reads.validate("Comments for KAN-6?", {"endpoint":endpoint})
 
+    def test_read_verbs_inside_explicit_comment_are_inert(self):
+        for body in ("Please review this.", "I will check it tomorrow.", "See the attached report."):
+            event = self.stream(prompt="Comment on KAN-6: " + body)[-1]
+            self.assertEqual(event["type"], "confirm")
+            self.assertEqual(event["body"], {"issue_id": "KAN-6", "body": body})
+        self.assertFalse(self.api_calls)
+
     def test_write_still_needs_approval(self):
         self.mapping = {"endpoint": base.COMMENT_ENDPOINT, "issue_id": "KAN-2", "body": "Invented"}
         reply = self.stream(prompt="Comment on KAN-7: Reviewed.")[-1]
