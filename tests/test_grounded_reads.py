@@ -8,6 +8,40 @@ from services.api_client import Unavailable
 
 
 class GroundedReads(base.WorkspaceFixture):
+    def test_scoped_issue_dialogue_refetches_and_forgets(self):
+        key = "KAN-39"
+        issue = {"key": key, "summary": "Check the flywheel", "status": "Open"}
+        self.page = {"issue_id": key, "issues": [issue]}
+        with patch.object(base.pipeline.llm, "stream_summarization",
+                          side_effect=lambda payload: iter([key, " is ", payload["input"]["api"]["response"]["issues"][0]["status"]])):
+            reply = self.stream(prompt="Summarise Jira issue KAN-39 in one sentence")[-1]
+            self.assertEqual(reply["message"]["content"], "KAN-39 is Open")
+            issue["status"] = "Done"
+            reply = self.stream(prompt="What's its status?")[-1]
+            self.assertEqual(reply["message"]["content"], "KAN-39 is Done")
+            self.assertEqual(self.api_calls, [("/jira/issues:search", {"issue_id": key})]*2)
+            reply = self.stream(prompt="Read the comments on it")[-1]
+            self.assertEqual(reply["type"], "done")
+            self.assertEqual(self.api_calls[-1], (reads.COMMENTS, {"issue_id": key}))
+            self.messages[-1]["meta"]["read_scope"] = "different account"
+            self.assertEqual(self.stream(prompt="Summarise that ticket")[-1]["type"], "error")
+            self.assertEqual(self.stream(prompt="Summarise Jira issue LAB-13")[-1]["type"], "error")
+            self.assertEqual(len(self.api_calls), 3)
+
+    def test_issue_dialogue_refuses_broad_or_unacknowledged_search(self):
+        row = {"key": "KAN-30", "summary": "unrelated title", "status": "Done"}
+        with patch.object(base.pipeline.llm, "stream_summarization") as model:
+            for page in ({"issues": [row]}, {"issue_id": "KAN-30", "issues": [row, row]},
+                         {"issue_id": "KAN-30", "issues": [{**row, "key": "KAN-31"}]},
+                         {"issue_id": "KAN-30", "issues": [{**row, "status": ""}]}):
+                self.page = page
+                events = self.stream(prompt="What is the status of KAN-30?")
+                self.assertEqual(events[-1]["type"], "error")
+                self.assertNotIn("unrelated title", str(events))
+            model.assert_not_called()
+        with self.assertRaises(Unavailable):
+            reads.validate("Find my tasks", {"endpoint": "/jira/issues:search","issue_id":"KAN-77"})
+
     def service(self, method, url, **kwargs):
         if urlsplit(url).path == "/personal/jira/issues:search" and hasattr(self, "page"):
             self.api_calls.append(("/jira/issues:search", kwargs["json"]))

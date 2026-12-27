@@ -118,3 +118,7 @@ Use `Comment on ABC-123: Ready to review.` with a key in the selected project. T
 For a single Jira search result, a request to retain the issue key holds the answer until the key is checked. The bridge restores a missing key and replaces an answer containing another key with the verified key, title and status. This decision appears in the message trace. Other questions continue to stream normally.
 
 `List my Jira tasks` and `Show Jira tasks assigned to me` return up to five recent tasks for the active Jira identity within the selected project. The upstream API must acknowledge the assignment filter. A project-wide response from an older API is rejected before any row is displayed. `List Jira tasks` retains its existing project-wide meaning.
+
+### One Jira issue and a follow-up
+
+Ask "Summarise Jira issue ABC-123 in one sentence" using a key from the active project. Then ask "What's its status?" or "Read the comments on that ticket". A follow-up uses the key from the last successful issue or comment read in this chat, scoped to this user and the unchanged Jira connection. Each request fetches current data. Changing connections, intervening turns, project mismatches, missing acknowledgement from an older API and ambiguous references prevent reuse. A proposed write still needs a destination, content and explicit approval.

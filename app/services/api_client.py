@@ -188,7 +188,7 @@ class ApiClient:
                 normalized.pop("jql", None)
                 normalized.pop("cloud_id", None)
                 normalized.pop("project", None)
-                if "/comments:" in endpoint and not re.fullmatch(
+                if ("/comments:" in endpoint or "issue_id" in normalized) and not re.fullmatch(
                     re.escape(project) + r"-[1-9][0-9]*", normalized.get("issue_id", ""), re.I | re.ASCII
                 ):
                     raise Unavailable("Use an issue from the selected Jira project.")

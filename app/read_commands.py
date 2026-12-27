@@ -197,17 +197,49 @@ def _comments(text, prompt, previous):
     if match["key"]:
         key = match["key"].upper()
     else:
-        # Only the immediately preceding completed read in this chat is eligible.
-        rows = previous()
-        if (len(rows) < 3 or rows[-1].get("role") != "user" or rows[-1].get("content") != prompt
-                or rows[-2].get("role") != "assistant" or rows[-3].get("role") != "user"):
-            raise Unavailable(_HELP)
-        meta = rows[-2].get("meta") or {}
-        key = meta.get("read_issue", "")
-        if (meta.get("read_scope") != scope_tag() or not isinstance(key, str)
-                or not _KEY.fullmatch(key) or (meta.get("api") or {}).get("endpoint") != COMMENTS):
-            raise Unavailable(_HELP)
+        key = previous_issue(prompt, previous)
     return {"endpoint": COMMENTS, "issue_id": key}
+
+
+def previous_issue(prompt, previous):
+    """Resolve a single verified read on this connection. Never parse generated prose."""
+    rows = previous()
+    if (len(rows) < 3 or rows[-1].get("role") != "user" or rows[-1].get("content") != prompt
+            or rows[-2].get("role") != "assistant" or rows[-3].get("role") != "user"):
+        raise Unavailable(_HELP)
+    meta = rows[-2].get("meta") or {}
+    key = meta.get("read_issue", "")
+    api = meta.get("api") or {}
+    if (meta.get("read_scope") != scope_tag() or not isinstance(key, str)
+            or not _KEY.fullmatch(key) or api.get("endpoint") not in (COMMENTS, "/jira/issues:search")
+            or api.get("status_code") != 200):
+        raise Unavailable(_HELP)
+    return key
+
+
+_DETAIL = re.compile(
+    r"(?:(?:in one sentence,? )?(?:summari[sz]e|give me a (?:short )?summary of)"
+    r"|(?:what is|what's) the (?:state|status) of|(?:what is|what's) happening with)"
+    r" (?:(?:the )?(?:jira )?(?:(?:issue|task|ticket) )?(?P<key>[a-z][a-z0-9_]*-[1-9]\d*)"
+    r"|(?:this|that|the same) (?:jira )?(?:issue|task|ticket)|it)(?: in one sentence)?", re.ASCII
+)
+
+
+def issue_read(prompt, previous):
+    text = re.sub(r"^(what's|what is) its (state|status)$", r"\1 the \2 of it", clean(prompt))
+    match = _DETAIL.fullmatch(text)
+    if not match:
+        return None
+    key = match["key"].upper() if match["key"] else previous_issue(prompt, previous)
+    return {"endpoint": "/jira/issues:search", "issue_id": key}
+
+
+def require_issue(data, key):
+    rows = data.get("issues") if isinstance(data, dict) else None
+    if (not isinstance(rows, list) or len(rows) != 1 or data.get("issue_id") != key
+            or not isinstance(rows[0], dict) or rows[0].get("key") != key
+            or not all(isinstance(rows[0].get(k), str) and rows[0][k].strip() for k in ("status", "summary"))):
+        raise Unavailable("Jira did not return the exact issue requested. No results were shown.")
 
 
 def jira_intent(prompt):
@@ -227,6 +259,8 @@ def jira_intent(prompt):
 
 
 def validate(prompt, mapping):
+    if mapping.get("endpoint") == "/jira/issues:search" and "issue_id" in mapping:
+        raise Unavailable(_HELP)  # Only an explicit command or a scoped follow-up may set this.
     # requested_mapping has already validated the explicit Jira comment command,
     # including the literal user-supplied body. Its prose is not an instruction.
     if mapping.get("endpoint") in WRITE_ENDPOINTS and mapping["endpoint"] != "/jira/issues/comments:add":
