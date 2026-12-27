@@ -43,6 +43,7 @@ class SelectionTests(base.WorkspaceFixture):
         self.assertIn("2 open", self.send("Group the results by status"))
         self.assertIn("second#42", self.send("Show the second one"))
         self.assertIn("Nia", self.send("Who opened it?"))
+        self.assertIn("open", self.send("What's its status?"))
         for path,body in self.api_calls[-2:]:
             self.assertEqual(path, selections.DETAIL)
             self.assertEqual(body,dict(owner="demo",repo="second",pull_number=42))
@@ -61,7 +62,19 @@ class SelectionTests(base.WorkspaceFixture):
     def test_unconfirmed_pull_not_released(self):
         self.wrong=True
         self.send("List open PRs")
-        self.assertEqual(self.stream(prompt="Show the last PR")[-1]["type"],"error")
+        events=self.stream(prompt="Show the last PR")
+        self.assertEqual(events[-1]["type"],"error")
+        self.assertNotIn("wrong",str(events))
+        self.assertNotIn("wrong",str(self.messages))
+
+    def test_long_intent_never_reaches_a_provider(self):
+        import requests
+        error = requests.HTTPError(response=base.response({"detail":"private diagnostic"},422))
+        with patch.object(base.pipeline.bert,"infer_intent",side_effect=error):
+            events=self.stream(prompt="Schedule " + "more " * 580)
+            self.assertIn("shorten",events[-1]["message"])
+            self.assertFalse(self.api_calls)
+            self.assertNotIn("private diagnostic",str(events))
 
     def test_no_model_or_provider_for_ambiguous_prompt(self):
         self.unavailable="/infer"

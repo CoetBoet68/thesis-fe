@@ -294,7 +294,13 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
             ))
             return
         yield status(stage)
-        prediction = bert.infer_intent(prompt)
+        try:
+            prediction = bert.infer_intent(prompt)
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 422:
+                yield fail(chat_id, stage, "Please shorten the request and ask about one task at a time. No changes were made.")
+                return
+            raise
         yield phase(stage, {"text": prompt, "top_k": None}, prediction.raw, prediction.latency_seconds)
         # Resolve a literal comment independently of the model, while
         # retaining the prediction for the conversation and feedback trace.
@@ -442,6 +448,11 @@ def execute(turn: Turn):
             and "upstream" in result.response_json
         )
         response = public_data(result.response_json["upstream"]) if ok else None
+        # A diagnostic phase is already visible to the caller. Verify the
+        # selected repository and number before sending any of its data.
+        selected_reply = None
+        if ok and turn.endpoint == selections.DETAIL:
+            selected_reply = selections.record(turn, response)
         if ok and turn.endpoint == "/jira/issues:search" and "issue_id" in turn.body:
             read_commands.require_issue(response, turn.body["issue_id"])
             turn.meta.update(read_scope=read_commands.scope_tag(), read_issue=turn.body["issue_id"])
@@ -470,7 +481,10 @@ def execute(turn: Turn):
             "error": None,
         }
         answer = read_commands.grounded(turn.endpoint, turn.body, response, turn.meta.get("source") == "github")
-        answer = selections.record(turn, response) or answer
+        if turn.endpoint != selections.DETAIL:
+            answer = selections.record(turn, response) or answer
+        else:
+            answer = selected_reply or answer
         if answer is not None:
             if turn.endpoint == read_commands.COMMENTS:
                 turn.meta.update(read_scope=read_commands.scope_tag(), read_issue=turn.body["issue_id"])

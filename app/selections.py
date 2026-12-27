@@ -19,7 +19,8 @@ CHOOSE = re.compile(
     r" (?P<kind>(?:jira )?(?:issue|ticket|task)|(?:github )?(?:pull request|pr)|one|item)"
 )
 REPEAT = re.compile(
-    r"(?:(?:show|read|summari[sz]e|get)(?: me)? (?:this|that|the same) (?:github )?(?:pr|pull request)"
+    r"(?:(?:what's|what is) its (?:state|status)"
+    r"|(?:show|read|summari[sz]e|get)(?: me)? (?:this|that|the same) (?:github )?(?:pr|pull request)"
     r"|(?:who (?:opened|authored)|what is the (?:status|state) of|what's the (?:status|state) of)"
     r" (?:it|(?:this|that|the same) (?:pr|pull request)))"
 )
@@ -63,7 +64,9 @@ def record(turn, data):
     elif turn.endpoint == DETAIL and isinstance(data, dict):
         body = turn.body
         key = f"{body['repo']}#{body['pull_number']}"
-        if valid_repo(data.get("repo")) and _github(data, body["owner"])["id"].lower() == key.lower():
+        expected = f"https://github.com/{body['owner']}/{body['repo']}/pull/{body['pull_number']}"
+        if (valid_repo(data.get("repo")) and data["repo"].lower() == body["repo"].lower()
+                and isinstance(data.get("html_url"), str) and data["html_url"].lower() == expected.lower()):
             remember(turn.meta, turn.chat_id, "github", [key], single=True)
         elif turn.meta.get("selected"):
             raise Unavailable("GitHub did not confirm the selected pull request.")
@@ -98,7 +101,7 @@ def resolve(prompt, chat, previous):
         raise Unavailable(HELP)
     meta = rows[-2].get("meta") or {}
     sel = meta.get("selection") or {}
-    if repeat and not sel and text.endswith(" of it"):
+    if repeat and not sel and (text.endswith(" of it") or re.fullmatch(r"what(?:'s| is) its (?:status|state)", text)):
         return None  # The existing Jira single-issue path has its own scope check.
     api = meta.get("api") or {}
     source = sel.get("source")
