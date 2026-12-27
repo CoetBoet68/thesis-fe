@@ -222,3 +222,39 @@ class MeetingTests(base.WorkspaceFixture):
         self.assertEqual(self.traces, ["bert", "flan", "qwen"])
         self.assertEqual(event["message"]["meta"]["llm"]["mode"], "clarify")
         self.assertFalse(self.api_calls)
+
+    def test_request_scope_is_driven_by_predicted_filters(self):
+        for op in ("issues", "tasks", "required", "reviews"):
+            self.operation(op)
+            self.intent = (
+                "jira_context" if op in ("tasks", "issues") else "github_context"
+            )
+            self.stream(prompt="Show them to me")
+        self.assertNotIn("issue_types", self.api_calls[0][1])
+        self.assertEqual(self.api_calls[1][1]["issue_types"], ["Task"])
+        self.assertEqual(self.api_calls[2][1]["pull_filter"], "required")
+        self.assertEqual(self.api_calls[3][1]["pull_filter"], "requested")
+
+    def test_a_number_in_comment_prose_is_not_a_destination(self):
+        self.intent = "github_action"
+        self.operation("post", "example", "34", "we need 34 checks")
+        m = self.stream(prompt="Comment on example that we need 34 checks")[-1][
+            "message"
+        ]
+        self.assertEqual(m["meta"]["llm"]["mode"], "clarify")
+        self.assertFalse(self.api_calls)
+
+    def test_missing_or_changed_provider_cannot_send_a_confirmed_comment(self):
+        self.intent = "github_action"
+        self.operation("post", "lib", "10", "Ready")
+        event = self.stream(prompt="comment on lib#10: Ready")[-1]
+        self.assertEqual(event["type"], "confirm")
+        with patch(
+            "connections.snapshot",
+            side_effect=lambda u: dict(self.snapshot(u), revision="changed"),
+        ):
+            response = self.client.post(
+                "/api/chats/1/confirm", json={"token": event["token"], "approve": True}
+            )
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(self.api_calls)
