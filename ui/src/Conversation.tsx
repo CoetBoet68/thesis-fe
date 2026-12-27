@@ -139,6 +139,20 @@ export function Conversation({ w, debug }: { w: Workspace; debug: boolean }) {
                     <Reply text={message.content} />
                   </div>
                   <SourceDetails message={message} />
+                  {last && !w.busy && !pending && message.role === 'assistant' &&
+                    message.meta?.clarify === 'github_pulls' && (
+                      <div className="pull-choices" role="group" aria-label="Choose a pull request view">
+                        {[
+                          ['All open PRs', 'List open pull requests'],
+                          ['My PRs', 'List my open pull requests'],
+                          ['My review queue', 'Which PRs need my review?'],
+                        ].map(([label, prompt]) => (
+                          <button key={prompt} type="button" onClick={() => void w.send(prompt)}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   {debug && message.role === 'assistant' && !(w.busy && last) && (
                     <Inspector
                       scope={w.identity}

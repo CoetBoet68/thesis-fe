@@ -122,3 +122,9 @@ For a single Jira search result, a request to retain the issue key holds the ans
 ### One Jira issue and a follow-up
 
 Ask "Summarise Jira issue ABC-123 in one sentence" using a key from the active project. Then ask "What's its status?" or "Read the comments on that ticket". A follow-up uses the key from the last successful issue or comment read in this chat, scoped to this user and the unchanged Jira connection. Each request fetches current data. Changing connections, intervening turns, project mismatches, missing acknowledgement from an older API and ambiguous references prevent reuse. A proposed write still needs a destination, content and explicit approval.
+
+## Scoped follow-ups and meeting briefs
+
+Use **Meeting brief** to draft a read-only summary of the latest Jira tasks, open pull requests and upcoming events. Check the prompt and send it. The brief identifies unavailable sources and limits each section to the displayed page. An ambiguous GitHub request offers explicit pull request filters. Selecting one starts a new read using the active account.
+
+After listing Jira tasks or open pull requests, try “Group them by status”, “Show the second one”, then “Read its comments” for a Jira task or “Who opened it?” for a pull request. Selectors operate on the last verified list, in its displayed order. Changing chat, account, connection revision or target invalidates the selection. Follow-ups never infer a destination for a write. A saved training example still requires a separate review before inclusion in a training run.

@@ -31,7 +31,7 @@ _SCOPE = (
 _LIST = re.compile(
     rf"(?:{_SCOPE},? )?"
     r"(?:(?:can|could|would) (?:you|we|i) )?(?:please )?"
-    r"(?:(?:show|list|get|find|fetch|display|check|see|give|bring up|pull up)(?: me| us)? "
+    r"(?:(?:show|list|get|read|find|fetch|display|check|see|give|bring up|pull up)(?: me| us)? "
     r"|(?:(?:which|what)(?: of)?|are there|are|do (?:we|i) have) |i'd like (?:to see )?)?"
     r"(?:only )?"
     r"(?:(?:a list|an overview|a summary) of )?(?:the |any |our )?"
@@ -67,6 +67,8 @@ _LIST_HELP = (
 )
 _COMMENT_HELP = "Specify one pull request and the exact comment, for example 'Comment on owner/repo#5: Ready.'"
 _GET_HELP = "Specify one repository and pull request, for example 'Show owner/repo#5'."
+RESOURCE_HELP = ("Which GitHub pull requests would you like to see? "
+                 "GitHub issues are unavailable here. Choose a view below.")
 
 
 def _listing(prompt: str) -> dict | None:
@@ -78,6 +80,10 @@ def _listing(prompt: str) -> dict | None:
         if re.match(r"^(?:what(?:'s| is)|(?:is there )?anything) (?:still )?open\b", text, _FLAGS) and re.search(
             r"\bgithub\b", text, _FLAGS
         ):
+            if re.fullmatch(r"(?:what(?:'s| is)|(?:is there )?anything) (?:still )?open "
+                            r"(?:on github|(?:in|across) (?:all )?(?:my |our |the )?github "
+                            r"(?:repos|repositories|account|space))(?: right now)?", text, _FLAGS):
+                raise Unavailable(RESOURCE_HELP)
             raise Unavailable("Please specify pull requests or another GitHub resource.")
         return None
     tail = match["tail"] or ""

@@ -269,12 +269,20 @@ def decide(chat_id: PositiveInt, decision: Decision, scope: Scope = Depends(scop
 
 
 def training(method, example):
-    saved = service_call(method, **example.model_dump())
-    if isinstance(saved, Response):
-        return saved
+    try:
+        saved = method(**example.model_dump())
+    except requests.HTTPError as error:
+        code = error.response.status_code if error.response is not None else None
+        if code == 409:
+            return JSONResponse({"detail": "A different correction already exists for this input. Review it before retrying."}, status_code=409)
+        if code == 422:
+            return JSONResponse({"detail": "Check the label, endpoint and required fields for this training example."}, status_code=422)
+        return JSONResponse({"detail": "The training service could not save the example."}, status_code=502)
+    except (requests.RequestException, ValueError, TypeError):
+        return JSONResponse({"detail": "The training service could not save the example."}, status_code=502)
     if not isinstance(saved, dict):
         return JSONResponse({"detail": "Unexpected training service response."}, status_code=502)
-    return {"id": saved.get("id")}
+    return {"id": public_data(saved.get("id"))}
 
 
 @workspace.post("/api/training/bert", dependencies=[Depends(owner_only)])

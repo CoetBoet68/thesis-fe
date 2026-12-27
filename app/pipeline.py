@@ -10,6 +10,7 @@ from time import monotonic
 
 import github_commands
 import read_commands
+import selections
 import requests
 from config import settings
 from overview import shortcut_markdown, shortcut_read
@@ -139,9 +140,12 @@ def finish(chat_id: int, content: str, meta: dict) -> bytes:
 
 
 def fail(chat_id, stage, message):
+    meta = {"error": {"phase": stage, "detail": message}}
+    if message == github_commands.RESOURCE_HELP:
+        meta["clarify"] = "github_pulls"
     try:
         history.create_message(
-            chat_id, role="assistant", content=message, meta={"error": {"phase": stage, "detail": message}}
+            chat_id, role="assistant", content=message, meta=meta
         )
     except SERVICE_ERRORS:
         message += " Chat history could not be updated."
@@ -171,6 +175,8 @@ def run_shortcut(chat_id: int, shortcut: str):
             },
         }
         content = shortcut_markdown(shortcut, rows, result.request_body.get("owner", ""))
+        selections.remember(meta, chat_id, shortcut, [row["id"] for row in rows],
+                            statuses=[row.get("status") for row in rows])
         yield finish(chat_id, public_data(content), meta)
     except Unavailable as exc:
         yield fail(chat_id, "api", str(exc))
@@ -180,7 +186,7 @@ def run_shortcut(chat_id: int, shortcut: str):
 
 _COMMENT = "/jira/issues/comments:add"
 _COMMENT_PREFIX = re.compile(
-    r"^(?:please\s+)?(?:(?:add|post|leave)\s+(?:a\s+)?)?comment\s+(?:to|on)\s+"
+    r"^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:(?:add|post|leave)\s+(?:a\s+)?)?comment\s+(?:to|on)\s+"
     r"(?:(?:the\s+)?jira\s+)?(?:(?:issue|ticket)\s+)?",
     re.I | re.ASCII,
 )
@@ -243,6 +249,23 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         return
     stage = "bert"
     try:
+        if selections.BRIEF.fullmatch(read_commands.clean(prompt)):
+            yield status("api")
+            content, meta = selections.brief()
+            yield finish(chat_id, public_data(content), meta)
+            return
+        selected = selections.resolve(prompt, chat_id, lambda: history.list_messages(chat_id))
+        if isinstance(selected, tuple):
+            yield finish(chat_id, public_data(selected[0]), selected[1])
+            return
+        if selected:
+            endpoint, body = api.prepare_mapping(selected)
+            source = "github" if endpoint == selections.DETAIL else "jira"
+            yield from execute(Turn(
+                chat_id, prompt, source + "_context", datetime.now(timezone.utc).isoformat(),
+                endpoint, body, {"source": source, "selected": True}, provider_scope.get().binding,
+            ))
+            return
         command = github_commands.parse(prompt)
         match = None if command else read_commands.shortcut(prompt)
         if match:
@@ -447,6 +470,7 @@ def execute(turn: Turn):
             "error": None,
         }
         answer = read_commands.grounded(turn.endpoint, turn.body, response, turn.meta.get("source") == "github")
+        answer = selections.record(turn, response) or answer
         if answer is not None:
             if turn.endpoint == read_commands.COMMENTS:
                 turn.meta.update(read_scope=read_commands.scope_tag(), read_issue=turn.body["issue_id"])

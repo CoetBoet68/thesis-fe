@@ -514,8 +514,27 @@ header {
   opacity: 1;
 }
 .tools {
+  flex-wrap: wrap;
   gap: 9px;
   margin-top: 8px;
+}
+.pull-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+.pull-choices button {
+  border: 1px solid var(--line);
+  color: var(--blue);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 600;
+}
+.pull-choices button:enabled:hover,
+.pull-choices button:focus-visible {
+  background: #edf4ff;
+  border-color: var(--blue);
 }
 .suggest {
   border: 1px solid #dfe4ec;
