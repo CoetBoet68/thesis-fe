@@ -35,7 +35,7 @@ _GET_HELP = "Specify one repository and pull request, for example 'Show owner/re
 
 def parse(prompt: str) -> dict | None:
     prompt = prompt.strip()
-    listing = _LIST.fullmatch(prompt)
+    listing = _LIST.fullmatch(prompt.removesuffix("."))
     if listing:
         return {"endpoint": LIST, "state": (listing["state"] or "open").lower(),
                 **{k: listing[k] for k in ("owner", "repo") if listing[k]}}

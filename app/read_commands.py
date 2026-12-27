@@ -1,0 +1,130 @@
+"""Small, read-only grammars. A generated issue key is never a Jira destination."""
+import hashlib
+import json
+import re
+
+from overview import _plain, pull_request_page
+from services.api_client import Unavailable, WRITE_ENDPOINTS, provider_scope
+
+COMMENTS = "/jira/issues/comments:list"
+PULLS = "/github/pulls:list"
+_KEY = re.compile(r"\b[A-Z][A-Z0-9_]*-[1-9][0-9]*\b", re.I | re.ASCII)
+_PREFIX = re.compile(r"^(?:(?:can|could|would) you )?(?:please )?", re.I | re.ASCII)
+_VIEW = r"(?:(?:list|show|get|display|find|fetch|read|give|bring up|pull up)(?: me)? )?"
+_WEEK = r"(?:over |during |in |for )?(?:the )?(?:next|coming) (?:seven|7) days"
+_ASK = re.compile(
+    r"(?:(?:show|display|list|read|get|fetch|pull up|give|find|see)(?: me)? |"
+    r"(?:can i |i'd like to )(?:read|see) |(?:what|which|are there|who) )?"
+    r"(?:all |any |the |jira |the jira )?(?:comments|replies|comment history)\b"
+)
+_LIST = re.compile(
+    _ASK.pattern
+    + r" (?:were (?:left|posted) |attached )?(?:on|for|from|to|of) "
+    + r"(?:(?:the )?(?:jira )?(?:(?:issue|ticket) )?(?P<key>[a-z][a-z0-9_]*-[1-9][0-9]*)"
+    + r"|(?:this|that|the same) (?:jira )?(?:issue|ticket|one)|it)"
+)
+_HELP = "Specify one Jira issue in the selected project, for example 'Show comments on ABC-123'."
+
+
+def clean(prompt):
+    return _PREFIX.sub("", " ".join(prompt.strip().lower().split())).rstrip("?.!")
+
+
+def shortcut(prompt):
+    """Reuse the actual overview filters only for equivalent requests."""
+    text = clean(prompt)
+    if re.fullmatch(r"(?:are there any|which|what) (?:open )?(?:github )?(?:prs|pull requests)"
+                    r"(?: are open)? on github", text):
+        return "github"
+    if re.fullmatch(_VIEW + r"my jira tasks", text):
+        raise Unavailable("This list covers the selected project. Ask for 'List Jira tasks' to see it.")
+    if re.fullmatch(_VIEW + r"(?:the )?(?:(?:five|5) )?(?:(?:latest|recent) )?jira tasks"
+                    r"(?: (?:in|for) (?:this|the current|our) project)?", text):
+        return "jira"
+    if re.fullmatch(_VIEW + r"(?:my |the )?(?:calendar )?(?:events|meetings)(?: are (?:planned|scheduled))?"
+                    r"(?: (?:on|in) (?:my |the )?calendar)? " + _WEEK, text):
+        return "calendar"
+    if re.fullmatch(r"(?:what's|what is|what do i have|what events are) on my calendar " + _WEEK, text):
+        return "calendar"
+    if re.fullmatch(r"(?:what|which|are there|do i have) (?:any )?(?:events|meetings)(?: are (?:planned|scheduled))? " + _WEEK, text):
+        return "calendar"
+    if re.fullmatch(r"(?:which|what) (?:jira )?tasks (?:are there|are) (?:in|on) "
+                    r"(?:(?:our|the|this|my) )?(?:current )?jira (?:project|board)", text):
+        return "jira"
+    return None
+
+
+def scope_tag():
+    scope = provider_scope.get()
+    account = scope.accounts.get("jira")
+    if not account:
+        raise Unavailable("Connect Jira and select a project first.")
+    # Revision changes on connection updates. No provider data or session token is saved.
+    value = [scope.user_id, scope.revision, account["id"], account["target"]["id"]]
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+def comments(prompt, previous):
+    text = clean(prompt)
+    if not _ASK.match(text) or re.search(r"\b(?:github|pr|pull request)\b", text) or "/" in text or "#" in text:
+        return None
+    match = _LIST.fullmatch(text)
+    if not match:
+        raise Unavailable(_HELP)
+    if match["key"]:
+        key = match["key"].upper()
+    else:
+        # Only the immediately preceding completed read in this chat is eligible.
+        rows = previous()
+        if (len(rows) < 3 or rows[-1].get("role") != "user" or rows[-1].get("content") != prompt
+                or rows[-2].get("role") != "assistant" or rows[-3].get("role") != "user"):
+            raise Unavailable(_HELP)
+        meta = rows[-2].get("meta") or {}
+        key = meta.get("read_issue", "")
+        if (meta.get("read_scope") != scope_tag() or not isinstance(key, str)
+                or not _KEY.fullmatch(key) or (meta.get("api") or {}).get("endpoint") != COMMENTS):
+            raise Unavailable(_HELP)
+    return {"endpoint": COMMENTS, "issue_id": key}
+
+
+def validate(prompt, mapping):
+    if (mapping.get("endpoint") in WRITE_ENDPOINTS and
+            re.match(r"^(?:what|which|who|where|when|are|do|list|show|fetch|find|read|display)\b", clean(prompt))):
+        raise Unavailable("The proposed action did not match your question. No change was made.")
+    if mapping.get("endpoint") == COMMENTS:
+        # A model prediction cannot choose even an in-project ticket.
+        keys = _KEY.findall(prompt)
+        if len(keys) != 1 or keys[0].upper() != mapping.get("issue_id"):
+            raise Unavailable(_HELP)
+
+
+def grounded(endpoint, body, data, direct):
+    """Return only observed data for supported reads and known empty pages."""
+    if endpoint == PULLS:
+        if not isinstance(data, list):
+            raise Unavailable("GitHub did not return a list of pull requests.")
+        if not data:
+            return "GitHub returned no pull requests for this query."
+        return pull_request_page(data, body["owner"]) if direct else None
+    if not isinstance(data, dict):
+        if endpoint in (COMMENTS, "/jira/issues:search", "/gcal/events:list"):
+            raise Unavailable("The service returned an unexpected list response.")
+        return None
+    if endpoint == "/jira/issues:search" and data.get("issues") == []:
+        return "Jira returned no issues for this query."
+    if endpoint == "/gcal/events:list" and data.get("events") == []:
+        return "Google Calendar returned no events for this query."
+    if endpoint == COMMENTS:
+        key = body["issue_id"]
+        rows = data.get("comments")
+        if not isinstance(rows, list):
+            raise Unavailable("Jira did not return a list of comments.")
+        if not rows:
+            return f"Jira returned no comments on this page for **{key}**."
+        lines = [f"**{key}** · {len(rows)} comment previews on this page", ""]
+        for row in rows:
+            author = _plain(row.get("author") or "Unknown author")
+            excerpt = _plain(row.get("body") or "Preview unavailable")
+            lines.append(f"- **{author}** — {excerpt}")
+        return "\n".join(lines)
+    return None
