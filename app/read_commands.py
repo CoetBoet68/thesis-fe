@@ -27,7 +27,7 @@ _HELP = "Specify one Jira issue in the selected project, for example 'Show comme
 
 
 def clean(prompt):
-    return _PREFIX.sub("", " ".join(prompt.strip().lower().split())).rstrip("?.!")
+    return _PREFIX.sub("", " ".join(prompt.strip().lower().replace("’", "'").split())).rstrip("?.!")
 
 
 # Allow small changes in word order without ignoring an unrecognised filter.
@@ -146,9 +146,16 @@ def comments(prompt, previous):
 
 
 def validate(prompt, mapping):
-    if (mapping.get("endpoint") in WRITE_ENDPOINTS and
-            re.match(r"^(?:what|which|who|where|when|are|do|list|show|fetch|find|read|display)\b", clean(prompt))):
-        raise Unavailable("The proposed action did not match your question. No change was made.")
+    if mapping.get("endpoint") in WRITE_ENDPOINTS:
+        text = clean(prompt)
+        question = re.match(r"^(?:what|which|who|where|when|are|do|list|show|fetch|find|read|display)\b", text)
+        read = re.search(r"\b(?:see|list|look|check|review|overview|show|fetch|find|read|display)\b", text)
+        write = re.search(r"\b(?:add|new|create|file|make|book|schedule|post|leave|set up)\b", text)
+        if question or (read and not write):
+            raise Unavailable("The proposed action did not match your question. No change was made.")
+    if (mapping.get("endpoint") in (PULLS, "/gcal/events:list", "/jira/issues:search")
+            and _KEY.search(prompt) and re.search(r"\b(?:comments?|replies)\b", clean(prompt))):
+        raise Unavailable(_HELP)
     if mapping.get("endpoint") == COMMENTS:
         # A model prediction cannot choose even an in-project ticket.
         if re.search(r"\b(?:my|mine|by|write|wrote|post|add|leave|create|author|authored)\b", clean(prompt)):

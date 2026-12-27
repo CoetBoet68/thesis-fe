@@ -84,6 +84,14 @@ class GroundedReads(base.WorkspaceFixture):
             self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
+    def test_read_cannot_turn_into_cross_provider_search_or_write(self):
+        for prompt in ("May we look at current tasks?", "Let’s see our open tickets."):
+            with self.assertRaises(Unavailable):
+                reads.validate(prompt, {"endpoint":"/jira/issues:create"})
+        for endpoint in (reads.PULLS, "/gcal/events:list", "/jira/issues:search"):
+            with self.assertRaises(Unavailable):
+                reads.validate("Comments for KAN-6?", {"endpoint":endpoint})
+
     def test_write_still_needs_approval(self):
         self.mapping = {"endpoint": base.COMMENT_ENDPOINT, "issue_id": "KAN-2", "body": "Invented"}
         reply = self.stream(prompt="Comment on KAN-7: Reviewed.")[-1]
