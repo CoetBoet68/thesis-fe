@@ -61,13 +61,28 @@ class GroundedReads(base.WorkspaceFixture):
             self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
+    def test_word_order_variations_and_filters(self):
+        for prompt, expected in (("Are any PRs open now?", "github"), ("Any new tasks in Jira?", "jira"),
+                                 ("My agenda over the next 7 days", "calendar")):
+            self.assertEqual(reads.shortcut(prompt), expected)
+        for prompt in ("List Jira tasks by Alex", "Which closed PRs are open?",
+                       "Show calendar events for Mia over the next seven days"):
+            self.assertIsNone(reads.shortcut(prompt))
+        self.assertEqual(self.stream(prompt="Did anyone comment on KAN-6?")[-1]["type"], "done")
+        self.assertEqual(self.api_calls.pop(), (reads.COMMENTS, {"issue_id": "KAN-6"}))
+        for prompt in ("Who commented on KAN-6 and KAN-7?", "What comments are on KAN-4 with payroll?"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
     def test_write_still_needs_approval(self):
         self.mapping = {"endpoint": base.COMMENT_ENDPOINT, "issue_id": "KAN-2", "body": "Invented"}
         reply = self.stream(prompt="Comment on KAN-7: Reviewed.")[-1]
         self.assertEqual(reply["type"], "confirm")
         self.assertEqual(reply["body"], {"issue_id": "KAN-7", "body": "Reviewed."})
         self.mapping = {"endpoint": "/jira/issues:create", "summary": "Invented", "issuetype": "Task"}
-        self.assertEqual(self.stream(prompt="Which pull requests are open?")[-1]["type"], "error")
+        self.assertEqual(self.stream(prompt="Which pull requests are open?")[-1]["type"], "done")
+        self.assertEqual(self.api_calls.pop()[0], reads.PULLS)
+        self.assertEqual(self.stream(prompt="Which tickets need QA?")[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
     def test_supported_lists_skip_inference(self):

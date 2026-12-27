@@ -243,13 +243,14 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
         return
     stage = "bert"
     try:
-        match = read_commands.shortcut(prompt)
+        command = github_commands.parse(prompt)
+        match = None if command else read_commands.shortcut(prompt)
         if match:
             if match not in provider_scope.get().accounts:
                 raise Unavailable("Connect the requested service first.")
             yield from run_shortcut(chat_id, match)
             return
-        read = read_commands.comments(prompt, lambda: history.list_messages(chat_id))
+        read = None if command else read_commands.comments(prompt, lambda: history.list_messages(chat_id))
         if read:
             endpoint, body = api.prepare_mapping(read)
             yield from execute(Turn(
@@ -257,7 +258,6 @@ def ask(chat_id: int, prompt: str, shortcut: str | None = None):
                 endpoint, body, {"source": "jira"}, provider_scope.get().binding,
             ))
             return
-        command = github_commands.parse(prompt)
         if command:
             endpoint, body = api.prepare_mapping(command)
             intent = "github_action" if endpoint == github_commands.COMMENT else "github_context"

@@ -30,6 +30,59 @@ def clean(prompt):
     return _PREFIX.sub("", " ".join(prompt.strip().lower().split())).rstrip("?.!")
 
 
+# Allow small changes in word order without ignoring an unrecognised filter.
+# A specific repository, person, project name, time or predicate stays outside
+# these overview commands. Full GitHub commands are still handled separately.
+_GENERAL = frozenset("""
+a all an any are as at before bring can check could current currently did display do does
+fetch find for from get give go got have has here i i'd in is it its let's list look me
+meeting most my of on our out over please pull quick read review right now see share show
+still tell the there this to up us want we what what's which will with would you
+""".split())
+_TASKS = frozenset("jira tasks task latest recently recent new newest project project's board added created came".split())
+_PRS = frozenset("github open prs requests repos repositories across space remain".split())
+_AGENDA = frozenset("calendar agenda schedule meetings events scheduled planned next coming seven 7 days during".split())
+_COMMENT_WORDS = frozenset("""
+issue ticket task jira people team say said wrote write written comments comment replies
+commented discussion thread someone anyone left posted been about those what were
+""".split())
+
+
+def overview_read(text):
+    if not re.fullmatch(r"[a-z7' ,]+", text):
+        return None
+    words = set(text.replace(",", " ").split())
+    if ("jira" in words and "tasks" in words and "my" not in words
+            and words <= _GENERAL | _TASKS and not words.intersection({"before", "from", "with"})):
+        return "jira"
+    if (re.search(r"\b(?:prs|pull requests)\b", text) and "open" in words
+            and words <= _GENERAL | _PRS and not words.intersection({"in", "from", "for", "before", "with"})):
+        return "github"
+    if (words.intersection({"calendar", "meetings", "events", "agenda", "schedule"})
+            and re.search(r"\b(?:next|coming) (?:seven|7) days\b", text)
+            and words <= _GENERAL | _AGENDA and not words.intersection({"before", "with"})):
+        return "calendar"
+    return None
+
+
+def additional_comment_read(text):
+    if not re.search(r"\b(?:comments?|replies|commented|discussion|thread)\b", text):
+        return None
+    if re.match(r"^(?:(?:add|post|leave) (?:a )?)?comment (?:on|to) ", text):
+        return None
+    keys = _KEY.findall(text)
+    if not keys and not re.search(r"\b(?:jira|ticket|issue|task|that one|that comment)\b", text):
+        return None
+    if not re.match(r"^(?:what|which|who|has|have|did|does|are|is|was|were|can|read|see|get|show|list|fetch|give|find|any)\b", text):
+        return None
+    stripped = _KEY.sub(" ", text)
+    if (len(keys) != 1 or set(stripped.split()).intersection({"before", "from", "with"})
+            or not re.fullmatch(r"[a-z' ,]+", stripped)
+            or not set(stripped.replace(",", " ").split()) <= _GENERAL | _COMMENT_WORDS):
+        raise Unavailable(_HELP)
+    return {"endpoint": COMMENTS, "issue_id": keys[0].upper()}
+
+
 def shortcut(prompt):
     """Reuse the actual overview filters only for equivalent requests."""
     text = clean(prompt)
@@ -51,7 +104,7 @@ def shortcut(prompt):
     if re.fullmatch(r"(?:which|what) (?:jira )?tasks (?:are there|are) (?:in|on) "
                     r"(?:(?:our|the|this|my) )?(?:current )?jira (?:project|board)", text):
         return "jira"
-    return None
+    return overview_read(text)
 
 
 def scope_tag():
@@ -66,11 +119,14 @@ def scope_tag():
 
 def comments(prompt, previous):
     text = clean(prompt)
-    if not _ASK.match(text) or re.search(r"\b(?:github|pr|pull request)\b", text) or "/" in text or "#" in text:
+    if re.search(r"\b(?:github|pr|pull request)\b", text) or "/" in text or "#" in text:
         return None
     match = _LIST.fullmatch(text)
     if not match:
-        raise Unavailable(_HELP)
+        extra = additional_comment_read(text)
+        if not extra and _ASK.match(text):
+            raise Unavailable(_HELP)
+        return extra
     if match["key"]:
         key = match["key"].upper()
     else:
