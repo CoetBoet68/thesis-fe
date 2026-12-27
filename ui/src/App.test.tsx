@@ -705,3 +705,28 @@ it.each([
     body: { token: 'sample', approve: false },
   })
 })
+
+it('offers a cross-provider briefing without submitting until the user sends', async () => {
+  const { user, changes } = await workspace()
+  await user.click(button('Suggest meeting brief'))
+  expect(message().value).toBe('Prepare a meeting brief')
+  expect(changes()).toEqual([])
+})
+
+it('offers fixed GitHub filters only for a trusted clarification', async () => {
+  const { user, changes } = await workspace({
+    'GET /api/chats/8/messages': () =>
+      Response.json([
+        { role: 'user', content: 'What is open on GitHub?' },
+        { role: 'assistant', content: 'Choose a view', meta: { clarify: 'github_pulls' } },
+      ]),
+    'POST /api/chats/8/ask': () =>
+      stream({ type: 'done', message: { role: 'assistant', content: 'No requests' } }),
+  })
+  await user.click(button('Sprint planning'))
+  await user.click(await screen.findByRole('button', { name: 'My review queue' }))
+  await screen.findByText('No requests')
+  expect(changes()).toHaveLength(1)
+  expect(changes()[0].body).toMatchObject({ prompt: 'Which PRs need my review?' })
+  expect(screen.queryByRole('group', { name: 'Choose a pull request view' })).toBeNull()
+})

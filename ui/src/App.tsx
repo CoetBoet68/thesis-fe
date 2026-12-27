@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleAlert,
   Ellipsis,
+  ClipboardList,
   MessageSquare,
   PanelLeft,
   Pencil,
@@ -118,6 +119,23 @@ function Composer({
             <span>{examples[key][0]}</span>
           </button>
         ))}
+        {available.length > 1 && !draft.trim() && (
+          <button
+            type="button"
+            className="suggest"
+            aria-label="Suggest meeting brief"
+            title="Prepare a meeting brief from your connected sources"
+            disabled={locked}
+            onClick={() => {
+              setShortcut(undefined)
+              change('Prepare a meeting brief')
+              editor.current?.focus()
+            }}
+          >
+            <ClipboardList size={16} />
+            <span>Meeting brief</span>
+          </button>
+        )}
         {draft.length >= 15500 && <small>{16000 - draft.length} left</small>}
         <button
           className="send"

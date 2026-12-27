@@ -227,7 +227,7 @@ def previous_issue(prompt, previous):
 
 _DETAIL = re.compile(
     r"(?:(?:in one sentence,? )?(?:summari[sz]e|give me a (?:short )?summary of)"
-    r"|(?:what is|what's) the (?:state|status) of|(?:what is|what's) happening with)"
+    r"|(?:what is|what's|get|show|check|read|tell me) the (?:state|status) of|(?:what is|what's) happening with)"
     r" (?:(?:the )?(?:jira )?(?:(?:issue|task|ticket) )?(?P<key>[a-z][a-z0-9_]*-[1-9]\d*)"
     r"|(?:this|that|the same) (?:jira )?(?:issue|task|ticket)|it)(?: in (?:a|one) sentence)?", re.ASCII
 )
@@ -235,6 +235,9 @@ _DETAIL = re.compile(
 
 def issue_read(prompt, previous):
     text = re.sub(r"^(what's|what is) its (state|status)$", r"\1 the \2 of it", clean(prompt))
+    if (re.match(r"^(?:get|show|check|read|tell me|what is|what's|list|compare|summari[sz]e)\b", text)
+            and len(_KEY.findall(text)) > 1):
+        raise Unavailable(_HELP)
     match = _DETAIL.fullmatch(text)
     if not match:
         # A model-proposed project overview cannot answer an unresolved request for one issue.
