@@ -41,9 +41,9 @@ still tell the there this to up us want we what what's which will with would you
 """.split())
 _TASKS = frozenset("jira tasks task latest recently recent new newest project project's board added created came".split())
 _PRS = frozenset("github open prs requests repos repositories across space remain".split())
-_AGENDA = frozenset("calendar agenda schedule meetings events scheduled planned next coming seven 7 days during".split())
+_AGENDA = frozenset("calendar agenda meetings events scheduled planned next coming seven 7 days during".split())
 _COMMENT_WORDS = frozenset("""
-issue ticket task jira people team say said wrote write written comments comment replies
+issue ticket task jira people team say said who written comments comment replies
 commented discussion thread someone anyone left posted been about those what were
 """.split())
 
@@ -58,7 +58,7 @@ def overview_read(text):
     if (re.search(r"\b(?:prs|pull requests)\b", text) and "open" in words
             and words <= _GENERAL | _PRS and not words.intersection({"in", "from", "for", "before", "with"})):
         return "github"
-    if (words.intersection({"calendar", "meetings", "events", "agenda", "schedule"})
+    if (words.intersection({"calendar", "meetings", "events", "agenda"})
             and re.search(r"\b(?:next|coming) (?:seven|7) days\b", text)
             and words <= _GENERAL | _AGENDA and not words.intersection({"before", "with"})):
         return "calendar"
@@ -70,6 +70,8 @@ def additional_comment_read(text):
         return None
     if re.match(r"^(?:(?:add|post|leave) (?:a )?)?comment (?:on|to) ", text):
         return None
+    if re.search(r"\b(?:my|mine|by|write|wrote|post|add|leave|create|author|authored)\b", text):
+        raise Unavailable("This read lists comments from all authors. Use an explicit comment command to write.")
     keys = _KEY.findall(text)
     if not keys and not re.search(r"\b(?:jira|ticket|issue|task|that one|that comment)\b", text):
         return None
@@ -149,6 +151,8 @@ def validate(prompt, mapping):
         raise Unavailable("The proposed action did not match your question. No change was made.")
     if mapping.get("endpoint") == COMMENTS:
         # A model prediction cannot choose even an in-project ticket.
+        if re.search(r"\b(?:my|mine|by|write|wrote|post|add|leave|create|author|authored)\b", clean(prompt)):
+            raise Unavailable(_HELP)
         keys = _KEY.findall(prompt)
         if len(keys) != 1 or keys[0].upper() != mapping.get("issue_id"):
             raise Unavailable(_HELP)

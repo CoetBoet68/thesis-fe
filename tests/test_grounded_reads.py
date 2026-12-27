@@ -74,6 +74,16 @@ class GroundedReads(base.WorkspaceFixture):
             self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
         self.assertFalse(self.api_calls)
 
+    def test_no_overview_for_actions_or_personal_comment_filters(self):
+        for prompt in ("Can you schedule a meeting in the next 7 days?",
+                       "Schedule meetings during the coming seven days"):
+            self.assertIsNone(reads.shortcut(prompt))
+        self.mapping = {"endpoint": reads.COMMENTS, "issue_id":"KAN-6"}
+        for prompt in ("Show my comments on KAN-6", "What comments did I write on KAN-6?",
+                       "Can I write a comment on KAN-6?", "Read comments by Lee on KAN-6"):
+            self.assertEqual(self.stream(prompt=prompt)[-1]["type"], "error")
+        self.assertFalse(self.api_calls)
+
     def test_write_still_needs_approval(self):
         self.mapping = {"endpoint": base.COMMENT_ENDPOINT, "issue_id": "KAN-2", "body": "Invented"}
         reply = self.stream(prompt="Comment on KAN-7: Reviewed.")[-1]
