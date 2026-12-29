@@ -1,0 +1,30 @@
+{"id": "test-00-0", "text": "ALR-5000's ID is 5000, title is \"Review state cache\", and it is currently To Do.", "stop": "stop", "seconds": 2.4305200670205522}
+{"id": "test-00-1", "text": "ALR-5001 is currently in progress.", "stop": "stop", "seconds": 1.0123791220248677}
+{"id": "test-00-2", "text": "ALR-5002 is called a Split accessibility guide.", "stop": "stop", "seconds": 1.0913825979805551}
+{"id": "test-00-3", "text": "ALR-5003 is a Jira issue with the title \"Simplify release digest\" and status \"In Review\".", "stop": "stop", "seconds": 1.6585913780145347}
+{"id": "test-00-4", "text": "The evidence shows that there are 7 pages in progress.", "stop": "stop", "seconds": 0.8864329629868735}
+{"id": "test-00-5", "text": "Alder#5005 has a title \"Investigate colour contrast\", is closed, and has 1 GitHub pull request.", "stop": "stop", "seconds": 1.6445817509957124}
+{"id": "test-00-6", "text": "Alder#5006 is open on GitHub.", "stop": "stop", "seconds": 1.0903027109743562}
+{"id": "test-00-7", "text": "The exact title of alder#5007 is \"Translate quota monitor\".", "stop": "stop", "seconds": 1.2484904029988684}
+{"id": "test-00-8", "text": "ID: alder#5008, Subject: Reconcile locking errors, Status: open.", "stop": "stop", "seconds": 1.520884366997052}
+{"id": "test-00-9", "text": "There are 8 closed pull requests displayed on the page.", "stop": "stop", "seconds": 0.927545923012076}
+{"id": "test-01-0", "text": "BEN-5010 is currently in progress.", "stop": "stop", "seconds": 1.1261247619986534}
+{"id": "test-01-1", "text": "BEN-5011 is currently blocked in Jira.", "stop": "stop", "seconds": 1.1400045850023162}
+{"id": "test-01-2", "text": "The exact title of BEN-5012 is \"Split workspace picker\".", "stop": "stop", "seconds": 1.2091207280172966}
+{"id": "test-01-3", "text": "The ID for BEN-5013 is 5013, the subject is \"Replace release digest\", and the status is \"Done\".", "stop": "stop", "seconds": 1.859356500004651}
+{"id": "test-01-4", "text": "There are 11 entries in total across blocked and in progress statuses.", "stop": "stop", "seconds": 1.1334610630001407}
+{"id": "test-01-5", "text": "Beacon#5015, titled \"Restore accessibility guide\", is open-source and has 1 GitHub pull request.", "stop": "stop", "seconds": 1.6339032569958363}
+{"id": "test-01-6", "text": "Yes, we have a state for beacon#5016, it is closed.", "stop": "stop", "seconds": 1.2988385740027297}
+{"id": "test-01-7", "text": "The heading on beacon#5017 is \"Reconcile footer links\".", "stop": "stop", "seconds": 1.4110763169883285}
+{"id": "test-01-8", "text": "The key is \"Retry document preview\". The title is \"Retry document preview\". Beacon#5018 stands closed.", "stop": "stop", "seconds": 1.6530507839925122}
+{"id": "test-01-9", "text": "The total number of open beacon pull requests is 7, and the total number of closed pull requests is 1.", "stop": "stop", "seconds": 1.461515030998271}
+{"id": "test-02-0", "text": "CIR-5020 is a Jira issue with the title \"Split toolbar labels\" and a status of \"Blocked\".", "stop": "stop", "seconds": 1.7432913350057788}
+{"id": "test-02-1", "text": "Yes, we have a state for CIR-5021, it is In Review.", "stop": "stop", "seconds": 1.5011302340135444}
+{"id": "test-02-2", "text": "The heading for CIR-5022 is \"Migrate index refresh\".", "stop": "stop", "seconds": 1.321510955982376}
+{"id": "test-02-3", "text": "The key is CIR-5023, the title is \"Retry locking errors\", and it is currently in the To Do status.", "stop": "stop", "seconds": 1.8207672410062514}
+{"id": "test-02-4", "text": "The total number of Cinder issues in the \"To Do\" status is 3, and in the \"Done\" status is 1.", "stop": "stop", "seconds": 1.6838242340018041}
+{"id": "test-02-5", "text": "The key for cinder#5025 is not provided in the evidence.", "stop": "stop", "seconds": 1.378711391997058}
+{"id": "test-02-6", "text": "The status field on cinder#5026 says \"open\".", "stop": "stop", "seconds": 1.2730770130001474}
+{"id": "test-02-7", "text": "The name on cinder#5027 is \"closed\".", "stop": "stop", "seconds": 1.2453282999922521}
+{"id": "test-02-8", "text": "The ID of cinder#5028 is 5028, the current state is open, and the title is \"Balance footer links\".", "stop": "stop", "seconds": 1.944171911018202}
+{"id": "test-02-9", "text": "I will group the closed and open Cinder pull requests by state and provide the counts.", "stop": "stop", "seconds": 1.219515844975831}
