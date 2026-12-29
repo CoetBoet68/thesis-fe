@@ -1,5 +1,7 @@
 # IT Meeting Assistant
 
+[Reproduce the thesis results](evaluation/README.md)
+
 The React and TypeScript workspace in `ui/` talks to a same-origin FastAPI bridge under `/api`. The bridge in `app/` coordinates chat history, intent classification, mapping, provider requests and language model responses. It streams newline-delimited JSON and keeps upstream credentials on the server.
 
 ## Before editing

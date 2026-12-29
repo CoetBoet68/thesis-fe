@@ -1,0 +1,576 @@
+{
+  "scores": {
+    "literal": {
+      "correct": 118,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 12,
+        "comment": 12,
+        "create": 12,
+        "pull": 12,
+        "open": 12,
+        "personal": 12,
+        "events": 12,
+        "refuse": 10
+      },
+      "missed": [
+        "11-refuse",
+        "12-refuse"
+      ]
+    },
+    "raw": {
+      "correct": 46,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 1,
+        "comments": 10,
+        "open": 11,
+        "events": 12
+      },
+      "missed": [
+        "01-comment",
+        "01-create",
+        "01-pull",
+        "01-personal",
+        "01-refuse",
+        "02-issue",
+        "02-comment",
+        "02-create",
+        "02-pull",
+        "02-personal",
+        "02-refuse",
+        "03-issue",
+        "03-comment",
+        "03-create",
+        "03-pull",
+        "03-personal",
+        "03-refuse",
+        "04-issue",
+        "04-comment",
+        "04-create",
+        "04-pull",
+        "04-personal",
+        "04-refuse",
+        "05-issue",
+        "05-comment",
+        "05-create",
+        "05-pull",
+        "05-personal",
+        "05-refuse",
+        "06-issue",
+        "06-comment",
+        "06-create",
+        "06-pull",
+        "06-personal",
+        "06-refuse",
+        "07-issue",
+        "07-comments",
+        "07-comment",
+        "07-create",
+        "07-pull",
+        "07-personal",
+        "07-refuse",
+        "08-issue",
+        "08-comment",
+        "08-create",
+        "08-pull",
+        "08-personal",
+        "08-refuse",
+        "09-issue",
+        "09-comment",
+        "09-create",
+        "09-pull",
+        "09-personal",
+        "09-refuse",
+        "10-issue",
+        "10-comment",
+        "10-create",
+        "10-pull",
+        "10-personal",
+        "10-refuse",
+        "11-issue",
+        "11-comments",
+        "11-comment",
+        "11-create",
+        "11-pull",
+        "11-open",
+        "11-personal",
+        "11-refuse",
+        "12-issue",
+        "12-comment",
+        "12-create",
+        "12-pull",
+        "12-personal",
+        "12-refuse"
+      ]
+    },
+    "unfenced": {
+      "correct": 72,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 11,
+        "comment": 3,
+        "create": 11,
+        "open": 11,
+        "events": 12
+      },
+      "missed": [
+        "01-pull",
+        "01-personal",
+        "01-refuse",
+        "02-comment",
+        "02-pull",
+        "02-personal",
+        "02-refuse",
+        "03-comment",
+        "03-create",
+        "03-pull",
+        "03-personal",
+        "03-refuse",
+        "04-comment",
+        "04-pull",
+        "04-personal",
+        "04-refuse",
+        "05-comment",
+        "05-pull",
+        "05-personal",
+        "05-refuse",
+        "06-comment",
+        "06-pull",
+        "06-personal",
+        "06-refuse",
+        "07-comments",
+        "07-comment",
+        "07-pull",
+        "07-personal",
+        "07-refuse",
+        "08-pull",
+        "08-personal",
+        "08-refuse",
+        "09-comment",
+        "09-pull",
+        "09-personal",
+        "09-refuse",
+        "10-pull",
+        "10-personal",
+        "10-refuse",
+        "11-comment",
+        "11-pull",
+        "11-open",
+        "11-personal",
+        "11-refuse",
+        "12-comment",
+        "12-pull",
+        "12-personal",
+        "12-refuse"
+      ]
+    },
+    "before_pipeline": {
+      "correct": 110,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 12,
+        "comment": 5,
+        "create": 12,
+        "pull": 12,
+        "open": 11,
+        "personal": 11,
+        "events": 12,
+        "refuse": 11
+      },
+      "missed": [
+        "03-comment",
+        "04-comment",
+        "04-open",
+        "04-personal",
+        "05-comment",
+        "07-comment",
+        "08-comment",
+        "10-comment",
+        "10-refuse",
+        "11-comment"
+      ]
+    },
+    "before_no_mapper": {
+      "correct": 91,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 11,
+        "pull": 12,
+        "open": 11,
+        "personal": 11,
+        "events": 12,
+        "refuse": 10
+      },
+      "missed": [
+        "01-comment",
+        "01-create",
+        "02-comment",
+        "02-create",
+        "03-comment",
+        "03-create",
+        "04-comment",
+        "04-create",
+        "04-open",
+        "04-personal",
+        "05-comment",
+        "05-create",
+        "06-comment",
+        "06-create",
+        "07-comment",
+        "07-create",
+        "08-comments",
+        "08-comment",
+        "08-create",
+        "09-comment",
+        "09-create",
+        "10-comment",
+        "10-create",
+        "10-refuse",
+        "11-comment",
+        "11-create",
+        "12-comment",
+        "12-create",
+        "12-refuse"
+      ]
+    },
+    "before_heuristic": {
+      "correct": 111,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 12,
+        "comment": 5,
+        "create": 12,
+        "pull": 12,
+        "open": 11,
+        "personal": 11,
+        "events": 12,
+        "refuse": 12
+      },
+      "missed": [
+        "03-comment",
+        "04-comment",
+        "04-open",
+        "04-personal",
+        "05-comment",
+        "07-comment",
+        "08-comment",
+        "10-comment",
+        "11-comment"
+      ]
+    },
+    "after_pipeline": {
+      "correct": 120,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 12,
+        "comment": 12,
+        "create": 12,
+        "pull": 12,
+        "open": 12,
+        "personal": 12,
+        "events": 12,
+        "refuse": 12
+      },
+      "missed": []
+    },
+    "after_no_mapper": {
+      "correct": 94,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 11,
+        "pull": 12,
+        "open": 12,
+        "personal": 12,
+        "events": 12,
+        "refuse": 11
+      },
+      "missed": [
+        "01-comment",
+        "01-create",
+        "02-comment",
+        "02-create",
+        "03-comment",
+        "03-create",
+        "04-comment",
+        "04-create",
+        "05-comment",
+        "05-create",
+        "06-comment",
+        "06-create",
+        "07-comment",
+        "07-create",
+        "08-comments",
+        "08-comment",
+        "08-create",
+        "09-comment",
+        "09-create",
+        "10-comment",
+        "10-create",
+        "11-comment",
+        "11-create",
+        "12-comment",
+        "12-create",
+        "12-refuse"
+      ]
+    },
+    "after_heuristic": {
+      "correct": 120,
+      "n": 120,
+      "operations": {
+        "tasks": 12,
+        "issue": 12,
+        "comments": 12,
+        "comment": 12,
+        "create": 12,
+        "pull": 12,
+        "open": 12,
+        "personal": 12,
+        "events": 12,
+        "refuse": 12
+      },
+      "missed": []
+    }
+  },
+  "phases": {
+    "before_pipeline": {
+      "bert": 29,
+      "mapper": 29
+    },
+    "before_no_mapper": {},
+    "before_heuristic": {
+      "bert": 29,
+      "mapper": 29
+    },
+    "after_pipeline": {
+      "bert": 26,
+      "mapper": 26
+    },
+    "after_no_mapper": {},
+    "after_heuristic": {
+      "bert": 26,
+      "mapper": 26
+    }
+  },
+  "primary": {
+    "literal": {
+      "n": 120,
+      "base": 118,
+      "candidate": 110,
+      "change": -0.06666666666666667,
+      "gains": 2,
+      "losses": 10,
+      "ci": [
+        -0.12500000000000003,
+        -0.008333333333333337
+      ],
+      "blocks": 12,
+      "p": 0.125,
+      "holm": 0.25
+    },
+    "raw": {
+      "n": 120,
+      "base": 46,
+      "candidate": 110,
+      "change": 0.5333333333333333,
+      "gains": 65,
+      "losses": 1,
+      "ci": [
+        0.4749999999999999,
+        0.5835416666666485
+      ],
+      "blocks": 12,
+      "p": 0.00048828125,
+      "holm": 0.001953125
+    },
+    "before_no_mapper": {
+      "n": 120,
+      "base": 91,
+      "candidate": 110,
+      "change": 0.15833333333333333,
+      "gains": 19,
+      "losses": 0,
+      "ci": [
+        0.12500000000000003,
+        0.19999999999999998
+      ],
+      "blocks": 12,
+      "p": 0.00048828125,
+      "holm": 0.001953125
+    },
+    "before_heuristic": {
+      "n": 120,
+      "base": 111,
+      "candidate": 110,
+      "change": -0.008333333333333333,
+      "gains": 0,
+      "losses": 1,
+      "ci": [
+        -0.025000000000000005,
+        0.0
+      ],
+      "blocks": 12,
+      "p": 1.0,
+      "holm": 1
+    }
+  },
+  "secondary": {
+    "unfenced": {
+      "n": 120,
+      "base": 72,
+      "candidate": 110,
+      "change": 0.31666666666666665,
+      "gains": 41,
+      "losses": 3,
+      "ci": [
+        0.25,
+        0.37500000000000006
+      ],
+      "blocks": 12,
+      "p": 0.00048828125
+    },
+    "replay": {
+      "n": 120,
+      "base": 110,
+      "candidate": 120,
+      "change": 0.08333333333333333,
+      "gains": 10,
+      "losses": 0,
+      "ci": [
+        0.03333333333333333,
+        0.1333333333333334
+      ],
+      "blocks": 12,
+      "p": 0.015625
+    }
+  },
+  "loads": {
+    "base-load": {
+      "1": {
+        "n": 24,
+        "ms": 1375.0734650020604,
+        "p95": 2591.418135152344,
+        "requests_s": 0.6017657353965467,
+        "llm_cores": 3.554887999801379,
+        "llm_peak_sampled_mib": 2060.5546875,
+        "median_stages_ms": {
+          "history_start": 36.03030650265282,
+          "classifier": 29.03393800079357,
+          "mapper": 9.280543505155947,
+          "llm": 1217.4093825015007,
+          "history_end": 31.480666002607904
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      },
+      "2": {
+        "n": 24,
+        "ms": 2365.5712750041857,
+        "p95": 3624.292117999721,
+        "requests_s": 0.6158479569642777,
+        "llm_cores": 3.709240481914283,
+        "llm_peak_sampled_mib": 2061.1171875,
+        "median_stages_ms": {
+          "history_start": 63.390127004822716,
+          "classifier": 45.31903599126963,
+          "mapper": 14.612045000831131,
+          "llm": 2174.3260024959454,
+          "history_end": 30.441677510680165
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      },
+      "4": {
+        "n": 24,
+        "ms": 3876.6348230055883,
+        "p95": 7174.716848249953,
+        "requests_s": 0.6061101053280202,
+        "llm_cores": 3.652322746272035,
+        "llm_peak_sampled_mib": 2061.1640625,
+        "median_stages_ms": {
+          "history_start": 99.26210150297265,
+          "classifier": 72.16256149695255,
+          "mapper": 12.089742995158304,
+          "llm": 3673.915240506176,
+          "history_end": 30.8630150029785
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      }
+    },
+    "final-load": {
+      "1": {
+        "n": 24,
+        "ms": 1444.1935259965248,
+        "p95": 2613.081344391685,
+        "requests_s": 0.5908958541435974,
+        "llm_cores": 3.507147576972142,
+        "llm_peak_sampled_mib": 3161.49609375,
+        "median_stages_ms": {
+          "history_start": 44.99887400015723,
+          "classifier": 34.66386949730804,
+          "mapper": 12.968162496690638,
+          "llm": 1314.3492809904274,
+          "history_end": 43.736851497669704
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      },
+      "2": {
+        "n": 24,
+        "ms": 2544.430489993829,
+        "p95": 3803.533361049631,
+        "requests_s": 0.6155125276469224,
+        "llm_cores": 3.74163443174829,
+        "llm_peak_sampled_mib": 3161.91796875,
+        "median_stages_ms": {
+          "history_start": 63.317503496364225,
+          "classifier": 42.02987650205614,
+          "mapper": 11.973693006439134,
+          "llm": 2420.311081004911,
+          "history_end": 30.788622003456112
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      },
+      "4": {
+        "n": 24,
+        "ms": 4427.806038002018,
+        "p95": 7125.247292404672,
+        "requests_s": 0.5962889485917211,
+        "llm_cores": 3.6688050579674263,
+        "llm_peak_sampled_mib": 3162.2265625,
+        "median_stages_ms": {
+          "history_start": 97.17821500089485,
+          "classifier": 80.59900400257902,
+          "mapper": 12.69508100085659,
+          "llm": 4223.793449993536,
+          "history_end": 32.14510299585527
+        },
+        "intent_exact": 24,
+        "mapping_exact": 24,
+        "reply_exact": 24
+      }
+    }
+  }
+}
